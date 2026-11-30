@@ -1,0 +1,156 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only
+     orrery's cheat sheet: one page, to read on a screen or to print (A4). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>orrery – cheat sheet</title>
+<meta name="description" content="orrery for the M-VAVE FM-1 on one page: what every button and knob does.">
+<style>
+@font-face { font-family: "Space Mono"; src: url("fonts/SpaceMono-Regular.ttf") format("truetype"); font-display: swap; }
+:root { --bg: #f2efe9; --fg: #131313; --dim: #6f6d68; --rule: #c9c5bb;
+        --k1: #2f7fe6; --k2: #25a85c; --k3: #131313; --k4: #e8641a; --rec: #d63a2f; }
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body { margin: 0 auto; padding: 28px 30px 24px; max-width: 1000px; color: var(--fg);
+       font: 12px/1.5 "Space Mono", ui-monospace, Menlo, monospace; }
+header { display: flex; align-items: baseline; gap: 14px; border-bottom: 2px solid var(--fg); padding-bottom: 8px; }
+h1 { margin: 0; font-size: 30px; font-weight: 400; letter-spacing: -.02em; line-height: 1; }
+header p { margin: 0; color: var(--dim); }
+header p:last-child { margin-left: auto; }
+.lead { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 10px 0 2px; }
+.lead span { white-space: nowrap; }
+main { columns: 2; column-gap: 30px; margin-top: 6px; }
+section { break-inside: avoid; padding-top: 10px; }
+h2 { margin: 0 0 4px; font-size: 11px; font-weight: 400; text-transform: uppercase; letter-spacing: .1em; color: var(--dim);
+     border-bottom: 1px solid var(--rule); padding-bottom: 2px; }
+table { border-collapse: collapse; width: 100%; }
+td { padding: 2px 0; vertical-align: top; border-bottom: 1px solid var(--rule); }
+tr:last-child td { border-bottom: 0; }
+td:first-child { width: 8.6em; white-space: nowrap; padding-right: 8px; }
+.wide td:first-child { width: 11.6em; }
+b { font-weight: 400; background: var(--fg); color: var(--bg); padding: 0 4px; border-radius: 3px; white-space: nowrap; }
+b.rec { background: var(--rec); }
+i { font-style: normal; white-space: nowrap; }
+.k1 { color: var(--k1); } .k2 { color: var(--k2); } .k4 { color: var(--k4); }
+.k3 { color: var(--k3); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+.dot.k1 { background: var(--k1); } .dot.k2 { background: var(--k2); } .dot.k4 { background: var(--k4); }
+.dot.k3 { background: #fff; border: 1px solid var(--fg); }
+small { color: var(--dim); font-size: 11px; }
+footer { margin-top: 12px; border-top: 1px solid var(--rule); padding-top: 6px; color: var(--dim); font-size: 10.5px;
+         display: flex; gap: 16px; flex-wrap: wrap; }
+footer a { color: inherit; }
+@media (max-width: 700px) { main { columns: 1; } body { padding: 18px 16px; } header { flex-wrap: wrap; } }
+@page { size: A4; margin: 10mm; }
+@media print { html { background: #fff; } body { padding: 0; max-width: none; font-size: 9.6px; }
+               :root { --bg: #fff; } h1 { font-size: 24px; } small, footer { font-size: 8.6px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>orrery</h1>
+  <p>cheat sheet · for the M-VAVE FM-1</p>
+  <p>v1.0</p>
+</header>
+
+<p class="lead">
+  <span>One button, one page.</span>
+  <span>The four knobs are the four values on it:</span>
+  <span><span class="dot k1"></span>KNOB 1</span>
+  <span><span class="dot k2"></span>KNOB 2</span>
+  <span><span class="dot k3"></span>KNOB 3</span>
+  <span><span class="dot k4"></span>KNOB 4</span>
+</p>
+
+<main>
+<section>
+  <h2>The pages</h2>
+  <table>
+    <tr><td><b>HOME</b></td><td><i class="k1">tone</i> · <i class="k2">feed</i> · <i class="k3">attack</i> · <i class="k4">release</i><br><small>the whole sound: brighter, more feedback, slower in, longer out</small></td></tr>
+    <tr><td><b>EDIT</b></td><td><i class="k1">ratio</i> · <i class="k2">fine</i> · <i class="k3">level</i> · <i class="k4">detune</i><br><small>of the operator SELECT picked</small></td></tr>
+    <tr><td><b>ENV</b></td><td><i class="k1">attack</i> · <i class="k2">decay</i> · <i class="k3">sustain</i> · <i class="k4">release</i><br><small>of the operator SELECT picked</small></td></tr>
+    <tr><td><b>LFO</b></td><td><i class="k1">rate</i> · <i class="k2">shape</i> · <i class="k3">pitch</i> · <i class="k4">level</i></td></tr>
+    <tr><td><b>FX</b></td><td>three values of the effect SELECT picked:<br><small>distortion · filter · phaser · chorus · delay · reverb</small></td></tr>
+    <tr><td><b>ARP</b></td><td><i class="k1">mode</i> · <i class="k2">octaves</i> · <i class="k3">rate</i> · <i class="k4">gate</i></td></tr>
+    <tr><td><b>SEQ</b></td><td><i class="k1">step</i> · <i class="k2">rate</i> · <i class="k3">gate</i> · <i class="k4">length</i><br><small>the looper: four tracks in one loop of 1 to 4 bars</small></td></tr>
+    <tr><td><b>GLO</b></td><td><i class="k1">tempo</i> · <i class="k2">swing</i> · <i class="k3">glide</i> · <i class="k4">transpose</i><br><small>glide above 0: one note at a time</small></td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>The other knobs</h2>
+  <table>
+    <tr><td>SELECT</td><td>picks what the page is about: the operator (EDIT, ENV), the effect (FX), the track (SEQ)</td></tr>
+    <tr><td>ALGORITHM</td><td>the 32 ways the six operators are wired</td></tr>
+    <tr><td>PRESETS</td><td>the sounds: 256 places, 1–128 the factory's, 129–256 yours</td></tr>
+    <tr><td>MASTER</td><td>volume</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>SEL, on each page</h2>
+  <table>
+    <tr><td>EDIT · ENV</td><td>the picked operator off and on</td></tr>
+    <tr><td>FX</td><td>the picked effect off and on</td></tr>
+    <tr><td>ARP</td><td>HOLD: keys collect notes · again, LOOP: the notes go round and the keys play over them</td></tr>
+    <tr><td>SEQ, playing</td><td>the picked track silent and back</td></tr>
+    <tr><td>SEQ, stopped</td><td>the step under the cursor off and on · in STEP: a rest</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Hold a button</h2>
+  <table class="wide">
+    <tr><td><b>SAVE</b></td><td>the sound as it is now into the place it is in<br><small>on the SEQ page: the four tracks with their sounds</small></td></tr>
+    <tr><td><b>FX</b></td><td>every effect off</td></tr>
+    <tr><td><b>ARP</b> or <b>SEQ</b></td><td>that mode off, and HOME</td></tr>
+    <tr><td><b class="rec">REC</b> <small>on SEQ</small></td><td>empties the picked track</td></tr>
+    <tr><td>OCT− / OCT+</td><td>an octave down or up · both together: the middle</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>The looper (SEQ)</h2>
+  <table class="wide">
+    <tr><td><b class="rec">REC</b> once</td><td>REC: it waits. The first key starts the loop and is its first note; what you play lands on the nearest step and lasts as long as you held it. A tick marks the beat.</td></tr>
+    <tr><td><b class="rec">REC</b> twice</td><td>STEP: the loop stands still, a key or chord a step, SEL a rest</td></tr>
+    <tr><td><b class="rec">REC</b> again</td><td>off · while it plays, REC is just recording on and off</td></tr>
+    <tr><td><b>PLAY</b></td><td>starts and stops the loop</td></tr>
+    <tr><td>SELECT</td><td>the track. The one you leave keeps its sound and plays on with it; the one you pick is the sound in your hands, so PRESETS and every page change it.</td></tr>
+    <tr><td><i class="k1">step</i></td><td>the cursor, round the loop</td></tr>
+    <tr><td><i class="k2">rate</i></td><td>how finely this track divides the loop: 1/4 … 1/32, triplets too</td></tr>
+    <tr><td><i class="k3">gate</i></td><td>how much of every note's length sounds</td></tr>
+    <tr><td><i class="k4">length</i></td><td>the loop: 1, 2, 3 or 4 bars, for all tracks</td></tr>
+    <tr><td>SEL + <b class="rec">REC</b></td><td>takes back the last recording, emptying or copy on this track · again: brings it back</td></tr>
+    <tr><td>SEL + SELECT</td><td>copies this track's notes onto the next one that way and goes there</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>Sounds and a computer</h2>
+  <table>
+    <tr><td>save</td><td>nothing is stored by itself: hold SAVE, or it is gone when you switch off</td></tr>
+    <tr><td>MIDI in</td><td>notes with their velocity · program change picks a place, bank 1 (CC 0 or 32) reaches 129–256</td></tr>
+    <tr><td>MIDI out</td><td>PRESETS sends bank and program on channel 1</td></tr>
+    <tr><td>from a Mac or PC</td><td><small>tools/orrery_load.py</small> loads DX7 files, renames, and backs up and restores everything</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>When something is wrong</h2>
+  <table class="wide">
+    <tr><td>SAVE while switching on</td><td>held 1.5 s: the factory's sounds again, yours and the tracks gone</td></tr>
+    <tr><td>OCT− and OCT+, 5 s</td><td>the chip's own update mode: the way to any other firmware</td></tr>
+    <tr><td>before leaving orrery</td><td>take a backup: the official firmware erases what orrery saved</td></tr>
+  </table>
+</section>
+</main>
+
+<footer>
+  <span>orrery is free software (GPL-3.0): <a href="https://github.com/itsmikato/orrery">github.com/itsmikato/orrery</a></span>
+  <span>Not affiliated with M-VAVE or Teenage Engineering.</span>
+</footer>
+</body>
+</html>

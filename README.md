@@ -6,10 +6,15 @@ The messages a computer sends it still begin with `orb`, and a backup from then 
 A small custom firmware for the M-VAVE FM-1: one six-operator FM sound, a page a button, four values in the
 colours of KNOB 1..4 over one picture. Unofficial; not affiliated with M-VAVE or Teenage Engineering.
 
-Status: everything runs in the browser emulator and is covered by `tests/smoke.mjs`. The device build
-(`./build_fm1.sh`) runs on one FM-1 (older flash part, JEDEC 856014) since 2026-11-24: screen, sound, panel, LEDs,
-saving, and loading sounds from a computer as its owner saw them. Other units are untested. See "The device"
-below before installing it.
+Status: version 1.0, released 2026-11-30 (the package is on the releases page). Everything runs in the browser
+emulator and is covered by `tests/smoke.mjs`. On hardware it runs on one FM-1 (the first flash part, JEDEC
+856014): screen, sound, panel, LEDs, saving, and loading sounds from a computer as its owner saw them; installed
+from the official V15 and from Felucca, and left again for V15. The code takes the newer flash part (B36014)
+too, but has not run on one. Going back to the official firmware erases what orrery saved: take a backup first.
+See "The device" below before installing it.
+
+All of it on one page: the [cheat sheet](https://itsmikato.github.io/orrery/cheatsheet.html)
+(`web/emu/cheatsheet.html`). To play it in a browser: [itsmikato.github.io/orrery](https://itsmikato.github.io/orrery/index.html).
 
 ## The instrument
 

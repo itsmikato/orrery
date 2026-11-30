@@ -15,7 +15,7 @@ emcc -O2 -ffp-contract=off -std=gnu99 -Wall -Wno-unused-function -Wno-unused-con
     -o build/emu/orrery.wasm web/hal_web.c
 VERSION="$(git describe --always --dirty 2>/dev/null || echo dev)"
 sed -e "s/@VERSION@/$VERSION/g" web/emu/index.html > build/emu/index.html
-cp web/emu/worklet.js build/emu/
+cp web/emu/worklet.js web/emu/cheatsheet.html build/emu/
 cp assets/SpaceMono-Regular.ttf build/emu/fonts/
 cp assets/OFL-SpaceMono.txt build/emu/fonts/OFL.txt
 rm -f build/emu/felucca.wasm build/emu/fonts/DotGothic16-subset.woff
