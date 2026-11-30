@@ -231,8 +231,23 @@ assert.equal(ex.web_lit_buttons() >> B.SEL & 1, 0, "LOOP: the SEL light is off (
   ex.web_keys(0);
   assert.ok(peak(300) > 0.02, "the key up: the loop goes on");
 }
+{ // PLAY / STOP has two lights: the green one while it runs, the red one when it was stopped by hand
+  let green = 0, red = 0;
+  for (let k = 0; k < 400; k++) { peak(1); const l = ex.web_lit_buttons(); green += l >> 14 & 1; red += l >> B.PLAY & 1; }
+  assert.ok(green > 300 && green < 400 && red === 0, "running: PLAY's green light, dark for a blink a beat, never the red one (" + green + ")");
+  tap(B.PLAY);
+  assert.ok((ex.web_lit_buttons() >> B.PLAY & 1) === 1 && (ex.web_lit_buttons() >> 14 & 1) === 0, "stopped by hand: the red one");
+  tap(B.PLAY);
+}
 tap(B.SEL);
-assert.equal(st().hold, 1, "SEL once more: HOLD again, to change the notes");
+assert.ok(st().hold === 1 && st().keys === 2, "SEL once more: HOLD again, to change the notes");
+hold(B.SEL, 900);
+assert.ok(st().hold === 0 && st().keys === 0, "SEL held: neither HOLD nor LOOP, and the notes are let go");
+peak(700);
+assert.equal(peak(50), 0, "nothing held, no key down: silent");
+tap(B.SEL);
+for (const key of [4, 7]) { ex.web_keys(1 << key); peak(20); ex.web_keys(0); peak(20); }
+assert.ok(st().hold === 1 && st().keys === 2, "SEL: HOLD, and two notes collected anew");
 tap(B.SEL);
 tap(B.HOME);
 assert.ok(st().mode === 1 && peak(200) > 0.02, "another page: it goes on running");
@@ -720,15 +735,24 @@ B.SAVE = 7;
   assert.equal(ex.web_test_rec(), 0, "and again: off");
   ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(60);
   assert.ok(ex.web_test_rec() === 1 && st().playing === 0, "REC once: recording, and waiting for a key");
+  assert.ok((ex.web_lit_buttons() >> 15 & 1) === 1 && (ex.web_lit_buttons() >> B.PLAY & 1) === 0, "waiting: PLAY's green light breathes");
   press(3, 20);
   assert.equal(st().playing, 1, "the first key starts the loop");
   assert.deepEqual(steps(), [0], "and is its first step");
+  { // PLAY's two lights while the loop runs: green, and with the red one (amber) at the start of the bar
+    let green = 0, amber = 0, red = 0;
+    for (let k = 0; k < 689; k++) { ex.web_render(128); const l = ex.web_lit_buttons(), g = l >> 14 & 1, r = l >> B.PLAY & 1; green += g; amber += g & r; red += r & ~g & 1; }
+    assert.ok(green > 500 && green < 640, "a bar: green most of it, dark for a blink a beat (" + green + " of 689)");
+    assert.ok(amber > 25 && amber < 60 && red === 0, "and amber for the first quarter of its first beat (" + amber + ")");
+  }
   peak(150); press(7, 20);
   assert.ok(steps().length === 2 && steps()[1] > 1, "a key played later: in a later step (" + steps() + ")");
   peak(400);
   assert.equal(steps().length, 2, "the loop went round: the two notes are kept");
   tap(B.PLAY);
   assert.ok(st().playing === 0 && ex.web_test_rec() === 0, "PLAY: stopped, and not recording");
+  peak(80);
+  assert.ok((ex.web_lit_buttons() >> B.PLAY & 1) === 1 && (ex.web_lit_buttons() >> 14 & 1) === 0, "stopped with a loop recorded: PLAY's red light");
   press(5, 20);
   assert.ok(st().playing === 0 && steps().length === 2, "a key now only plays");
   ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
@@ -811,6 +835,38 @@ B.SAVE = 7;
   assert.deepEqual(steps(), [0, 1, 2], "SEL + REC on another track than the one it was about: nothing");
   hold(B.REC, 900); while (ex.web_test_rec()) press(11);
   hold(B.SEQ, 900);
+}
+// the lights' levels under lit: a glow on the buttons, OCT's side, SAVE breathing while something is not stored
+{
+  const SAVE = 7, OCTDN = 12, OCTUP = 13;
+  const mid = () => ex.web_lit_level(0) | 0, glow = () => ex.web_lit_level(2) | ex.web_lit_level(0), breath = () => ex.web_lit_level(4);
+  tap(B.SEQ); peak(60);
+  assert.equal(breath() >> SAVE & 1, 1, "tracks changed since they were stored: SAVE breathes");
+  hold(SAVE, 900); hold(B.SEQ, 900);                         // the tracks stored as they are, the sequencer off
+  tap(B.HOME); peak(100);
+  assert.equal(ex.web_lit_level(2) >> B.FX & 1 || ex.web_lit_buttons() >> B.FX & 1, 1, "a button not lit glows");
+  assert.equal((ex.web_lit_level(2) | ex.web_lit_level(0)) >> B.REC & 1, 0, "REC does not glow (its red would say something)");
+  for (let p = 0; p < 128; p++) {
+    ex.web_midi(0xC0, p, 0); peak(90);
+    assert.equal(breath() >> SAVE & 1, 0, "place " + (p + 1) + " as it was loaded: nothing to save, SAVE does not breathe");
+  }
+  ex.web_midi(0xC0, 0, 0); peak(90);
+  ex.web_enc(3, 5); peak(90);
+  assert.equal(breath() >> SAVE & 1, 1, "a value turned: SAVE breathes");
+  ex.web_enc(3, -5); peak(90);
+  assert.equal(breath() >> SAVE & 1, 0, "turned back: it is the stored sound again");
+  ex.web_enc(3, 5); peak(90);
+  hold(SAVE, 900); peak(90);
+  assert.equal(breath() >> SAVE & 1, 0, "saved: SAVE is still");
+  ex.web_enc(3, -5); peak(90); hold(SAVE, 900); peak(90);       // (as it was)
+  tap(OCTUP); peak(20);
+  assert.ok((mid() >> OCTUP & 1) === 1 && (ex.web_lit_buttons() >> OCTUP & 1) === 0, "an octave up: OCT+ at the mid level");
+  tap(OCTUP); peak(20);
+  assert.equal(ex.web_lit_buttons() >> OCTUP & 1, 1, "two up: lit");
+  tap(OCTDN); tap(OCTDN); tap(OCTDN); peak(20);
+  assert.ok((mid() >> OCTDN & 1) === 1 && ((mid() | ex.web_lit_buttons()) >> OCTUP & 1) === 0, "one down: OCT- at the mid level, OCT+ not");
+  tap(OCTUP); peak(20);
+  assert.equal((mid() | ex.web_lit_buttons()) >> OCTDN & 1, 0, "the middle: neither");
 }
 // program change over MIDI picks a sound; bank select (CC 0 or CC 32) reaches the places 129..256
 {
@@ -1337,5 +1393,34 @@ B.SAVE = 7;
   const four = await boot(bad);
   assert.equal(all(four), names, "a store with unwritten places: the factory's sounds are back");
   assert.ok((four.web_test_slot() >> 17) <= 1, "and no place of yours is made up");
+}
+// two cores: some of the tracks are rendered on the second one. What comes out is the same to the sample as with
+// one core, whichever tracks it takes (here the second core is the test's: it does its share at once)
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
+  const play = async (two) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports; e._initialize?.(); e.web_boot(); e.web_test_still(1);
+    e.web_test_cores(two);
+    for (let k = 0; k < 900; k++) e.web_render(128);
+    const out = [];
+    let shared = 0, most = 0;
+    for (let b = 0; b < 1500; b++) {
+      if (b % 150 === 0) {                                   // notes come and go on the keys and on the four tracks,
+        const p = (b / 150) % 5, on = Math.floor(b / 750) % 2 === 0;   // each track with other effects of its own
+        if (p) { e.web_test_track(p, 10 * p); e.web_test_track_fx(p, 63, p % 6, 20 * p, 50, 60); }
+        for (const n of [48 + 3 * p, 55 + 2 * p, 60 + p]) e.web_test_part_note(p, n, on ? 100 : 0);
+      }
+      e.web_render(128);
+      const m = e.web_test_shared(); if (m) shared++; most = Math.max(most, m.toString(2).split("1").length - 1);
+      out.push(...new Float32Array(e.memory.buffer, e.web_out_l(), 128), ...new Float32Array(e.memory.buffer, e.web_out_r(), 128));
+    }
+    return { out, shared, most };
+  };
+  const one = await play(0), two = await play(1);
+  assert.equal(one.shared, 0, "one core: nothing is handed over");
+  assert.ok(two.shared > 500 && two.most >= 2, "two cores: tracks are handed over, two and more at a time (" + two.shared + " blocks, up to " + two.most + ")");
+  assert.ok(one.out.some((x) => Math.abs(x) > 0.05), "and it sounds");
+  let differ = -1; for (let k = 0; k < one.out.length && differ < 0; k++) if (one.out[k] !== two.out[k]) differ = k;
+  assert.equal(differ, -1, "the same to the sample with one core and with two");
 }
 console.log("ok");

@@ -404,38 +404,34 @@ static void syn_click(uint32_t first)
     syn.click_inc = (first ? 1760u : 880u) * (0xFFFFFFFFu / AUDIO_FS);
 }
 
-static void syn_render(int32_t *out)
+/* A block's work, shared out. The parts are independent on their way to the shared effects: a part's notes, its
+ * LFO and its own effects touch only that part's state. So with a second core (hal_c1_*) some of the tracks are
+ * rendered there while this core does the keys' part and the rest; each core adds into a sum of its own (blk.sum),
+ * and the sums are added up after. They are integers: the result is the same to the bit as one core's, whichever
+ * way the parts are shared out. What parts share is done before the split (the notes' events, voice stealing, the
+ * LFOs' blocks) or after it (the shared effects, the master). The way Felucca, Jangada, X0X and SLOOP use the
+ * FM-1's second core. */
+static struct {
+    int32_t lv[1 + SYN_TRACKS], ld[1 + SYN_TRACKS];   /* each part's LFO this block */
+    int32_t peak[6];                                  /* the keys' operators' levels (for the screen): this core's */
+    int32_t mix[(1 + SYN_TRACKS) * FM6_N];            /* each part's notes together, a part after the other */
+    fx_sum_t sum[2];                                  /* what each core's parts come to */
+    uint32_t shared;                                  /* parts the second core took last block (bits; for the tests) */
+} blk;
+
+/* part `part`: its notes into its stretch of blk.mix, then through its own effects into sum */
+static void syn_part(uint32_t part, fx_sum_t *sum)
 {
     static const int32_t DT[6] = {0, 0, 0, 0, 0, 0};
-    static int32_t mix[(1 + SYN_TRACKS) * FM6_N];             /* each part's notes together, a part after the other (fx_block) */
-    int32_t bus[FM6_N], fl[FM6_N], fr[FM6_N], lv[1 + SYN_TRACKS], ld[1 + SYN_TRACKS], peak[6] = {0, 0, 0, 0, 0, 0};
-    uint32_t i, k, sounding = 0;
-    while (syn.q_r != syn.q_w) {
-        if (syn.q[syn.q_r].vel & 0x80u)   /* from MIDI in: not sent out again */
-            syn_play(syn.q[syn.q_r].note, syn.q[syn.q_r].vel & 127u);
-        else
-            syn_event(syn.q[syn.q_r].note, syn.q[syn.q_r].vel);
-        syn.q_r = (uint8_t)((syn.q_r + 1u) % 32u);
-    }
-    for (i = 0; i < SYN_VOICES; i++)      /* each part's LFO, once a block: the keys' always, a track's while it sounds */
-        if (syn.v[i].n.live)
-            sounding |= 1u << syn.v[i].part;
-    lv[0] = fm6_lfo_sample(&syn.lfo);
-    ld[0] = fm6_lfo_delay(&syn.lfo);
-    for (i = 1; i <= SYN_TRACKS; i++) {
-        lv[i] = ld[i] = 0;
-        if (sounding & (1u << i)) {
-            lv[i] = fm6_lfo_sample(&syn.track[i - 1u].lfo);
-            ld[i] = fm6_lfo_delay(&syn.track[i - 1u].lfo);
-        }
-    }
-    memset(mix, 0, sizeof mix);
+    const uint8_t *p = part ? syn.track[part - 1u].patch : syn.patch;   /* (its patch) */
+    int32_t tone = part ? syn.track[part - 1u].tone : syn.tone;
+    int32_t bus[FM6_N], *mx = blk.mix + part * FM6_N;
+    uint32_t alg = p[FP_ALG] & 31u, i, k;
+    memset(mx, 0, FM6_N * sizeof *mx);
     for (i = 0; i < SYN_VOICES; i++) {
         syn_voice_t *v = &syn.v[i];
-        const uint8_t *p = v->part ? syn.track[v->part - 1u].patch : syn.patch;   /* (its part's patch) */
-        int32_t lf, tone = v->part ? syn.track[v->part - 1u].tone : syn.tone;
-        uint32_t alg = p[FP_ALG] & 31u;
-        if (!v->n.live)
+        int32_t lf;
+        if (!v->n.live || v->part != part)
             continue;
         if (v->pitch != (int32_t)v->note * 16 * 256) {   /* GLIDE: an octave in 5 ms .. 2 s */
             int32_t want = (int32_t)v->note * 16 * 256, ms = 5 + syn.glide * syn.glide / 5;
@@ -446,21 +442,120 @@ static void syn_render(int32_t *out)
         }
         lf = fm6_note_logfreq((v->pitch >> 8) + (p[FP_TRNSP] - 24) * 16,
                               ((v->pitch & 255) >> 4) + syn.tune * 2366 / 1000);   /* (a cent: 2.366 / 4096) */
-        if (fm6_note_compute(&v->n, p, bus, lv[v->part], ld[v->part], lf, alg, p[FP_FB] & 7, DT, tone << 16)) {
+        if (fm6_note_compute(&v->n, p, bus, blk.lv[part], blk.ld[part], lf, alg, p[FP_FB] & 7, DT, tone << 16)) {
             /* another sound for the keys (syn_cut): their notes out over this block; 256 at the start, down by one a sample */
-            int32_t g = (int32_t)syn.cut * 32, fade = syn.cut && !v->part;
+            int32_t g = (int32_t)syn.cut * 32, fade = syn.cut && !part;
             for (k = 0; k < FM6_N; k++) {
                 int32_t x = bus[k] - v->n.dc;
                 v->n.dc += x >> 10;       /* ~7 Hz high-pass: FM leaves sidebands at 0 Hz */
                 x >>= 6;                  /* room for twelve notes on the way through the effects; made up at the end */
-                mix[v->part * FM6_N + k] += fade ? (x >> 8) * (g - (int32_t)(k * 32u / FM6_N)) : x;
+                mx[k] += fade ? (x >> 8) * (g - (int32_t)(k * 32u / FM6_N)) : x;
             }
         }
-        for (k = 0; k < 6u && !v->part; k++)             /* (for the screen: the keys' sound) */
-            if (v->n.op[k].level_in > peak[k])
-                peak[k] = v->n.op[k].level_in;
+        for (k = 0; k < 6u && !part; k++)                /* (for the screen: the keys' sound) */
+            if (v->n.op[k].level_in > blk.peak[k])
+                blk.peak[k] = v->n.op[k].level_in;
         if (fm6_note_done(&v->n, p, alg))
             v->n.live = 0;
+    }
+    fx_own(part, mx, FM6_N, sum);
+}
+
+/* the second core's share of a block: the tracks in `parts` (bit t: part t), into its own sum */
+static void syn_c1_job(uint32_t parts)
+{
+    uint32_t t;
+    memset(&blk.sum[1], 0, sizeof blk.sum[1]);
+    for (t = 1; t <= SYN_TRACKS; t++)
+        if ((parts >> t) & 1u)
+            syn_part(t, &blk.sum[1]);
+}
+
+/* which of the sounding tracks go to the second core: the share that leaves the busier core the least to do, by
+ * what a note, an effect and the shared effects cost (tenths of a microsecond a block, measured in the browser
+ * build; the keys' part and the shared effects are always this core's). None when that saves less than the
+ * handing over costs */
+#define SYN_C1_HAND 6u
+static uint32_t syn_split(uint32_t sounding)
+{
+    uint32_t cost[1 + SYN_TRACKS], own = 20, all = 0, best = 0, lo, m, t, e, i;
+    for (t = 0; t <= SYN_TRACKS; t++) {
+        const uint8_t *on = t ? fx.ton[t - 1u] : fx.on;
+        cost[t] = 0;
+        if (!((sounding >> t) & 1u) && t)
+            continue;
+        for (i = 0; i < SYN_VOICES; i++)
+            cost[t] += syn.v[i].n.live && syn.v[i].part == t ? 10u : 0u;
+        cost[t] += (on[FX_DIST] ? 6u : 0u) + (on[FX_FILTER] ? 10u : 0u) + (on[FX_PHASER] ? 10u : 0u);
+    }
+    for (t = 0; t < FX_PARTS; t++) {
+        const uint8_t *on = t ? fx.ton[t - 1u] : fx.on;
+        e = (on[FX_CHORUS] ? 13u : 0u) + (on[FX_DELAY] ? 14u : 0u) + (on[FX_REVERB] ? 30u : 0u);
+        own = own > 20u + e ? own : 20u + e;          /* (a shared effect runs once, whoever has it on) */
+    }
+    own += cost[0];
+    for (t = 1; t <= SYN_TRACKS; t++)
+        all += cost[t];
+    lo = own + all;
+    for (m = 2; m < (2u << SYN_TRACKS); m += 2u) {    /* every set of tracks (bit 0, the keys' part: never) */
+        uint32_t there = 0, here, w;
+        if (m & ~sounding)
+            continue;
+        for (t = 1; t <= SYN_TRACKS; t++)
+            if ((m >> t) & 1u)
+                there += cost[t];
+        here = own + all - there;
+        w = (here > there ? here : there) + SYN_C1_HAND;
+        if (w < lo) {
+            lo = w;
+            best = m;
+        }
+    }
+    return best;
+}
+
+static void syn_render(int32_t *out)
+{
+    int32_t fl[FM6_N], fr[FM6_N];
+    uint32_t i, k, sounding = 0, there;
+    while (syn.q_r != syn.q_w) {
+        if (syn.q[syn.q_r].vel & 0x80u)   /* from MIDI in: not sent out again */
+            syn_play(syn.q[syn.q_r].note, syn.q[syn.q_r].vel & 127u);
+        else
+            syn_event(syn.q[syn.q_r].note, syn.q[syn.q_r].vel);
+        syn.q_r = (uint8_t)((syn.q_r + 1u) % 32u);
+    }
+    for (i = 0; i < SYN_VOICES; i++)      /* each part's LFO, once a block: the keys' always, a track's while it sounds */
+        if (syn.v[i].n.live)
+            sounding |= 1u << syn.v[i].part;
+    blk.lv[0] = fm6_lfo_sample(&syn.lfo);
+    blk.ld[0] = fm6_lfo_delay(&syn.lfo);
+    for (i = 1; i <= SYN_TRACKS; i++) {
+        blk.lv[i] = blk.ld[i] = 0;
+        if (sounding & (1u << i)) {
+            blk.lv[i] = fm6_lfo_sample(&syn.track[i - 1u].lfo);
+            blk.ld[i] = fm6_lfo_delay(&syn.track[i - 1u].lfo);
+        }
+    }
+    for (k = 0; k < 6u; k++)
+        blk.peak[k] = 0;
+    memset(&blk.sum[0], 0, sizeof blk.sum[0]);
+    there = hal_c1_on() ? syn_split(sounding) : 0u;   /* the second core's tracks, if it is there and it pays */
+    if (there && !hal_c1_run(syn_c1_job, there))
+        there = 0;
+    blk.shared = there;
+    for (i = 0; i <= SYN_TRACKS; i++)     /* this core's: the keys' part always (its effects ring on), the tracks sounding */
+        if ((!i || ((sounding >> i) & 1u)) && !((there >> i) & 1u))
+            syn_part(i, &blk.sum[0]);
+    if (there) {
+        if (hal_c1_wait())                /* it stopped answering (held from now on): its tracks here */
+            syn_c1_job(there);
+        for (k = 0; k < FM6_N; k++) {
+            blk.sum[0].dry[k] += blk.sum[1].dry[k];
+            blk.sum[0].ch[k] += blk.sum[1].ch[k];
+            blk.sum[0].dl[k] += blk.sum[1].dl[k];
+            blk.sum[0].rv[k] += blk.sum[1].rv[k];
+        }
     }
     if (syn.cut) {                        /* ... then the next one is the keys' patch; the tracks' notes play on */
         if (!--syn.cut) {
@@ -472,13 +567,13 @@ static void syn_render(int32_t *out)
             syn.tone = syn.next_tone;
             fm6_lfo_reset(&syn.lfo, syn.patch);
             for (k = 0; k < 6u; k++)
-                peak[k] = 0;
+                blk.peak[k] = 0;
         }
     }
     for (k = 0; k < 6u; k++)
-        syn.op_level[k] = peak[k];
+        syn.op_level[k] = blk.peak[k];
     syn_follow();
-    fx_block(mix, sounding | 1u, fl, fr, FM6_N);   /* (the keys' part always: its effects ring on) */
+    fx_shared(&blk.sum[0], fl, fr, FM6_N);
     for (k = 0; k < FM6_N; k++) {
         /* x master / 1024 in 32 bits (no 64-bit multiply in this loop: felucca-bsp docs/CPU.md) */
         int32_t m = (int32_t)syn.master;

@@ -5,7 +5,7 @@
 #define HAL_H
 #include <stdint.h>
 
-#define ORRERY_VERSION "1.0"               /* shown under the name at start-up */
+#define ORRERY_VERSION "1.0.1"              /* shown under the name at start-up */
 #define SCR_W 240
 #define SCR_H 240
 #define AUDIO_FS 44100
@@ -38,7 +38,14 @@ static void hal_present(const uint16_t *frame);   /* SCR_W x SCR_H, RGB565 */
  * block, so that a small change is quick); 0 when stored. Main loop only */
 static int hal_store_read(void *dst, uint32_t from, uint32_t n);
 static int hal_store_write(const void *base, uint32_t total, uint32_t from, uint32_t n);
+#define LED_PLAY_GREEN 14u                 /* in hal_leds' buttons: PLAY's second light, the green one (bit B_PLAY: its red one) */
+#define LED_PLAY_BREATH 15u                /* ... the green one breathing: slowly up and down, where the hardware can */
 static void hal_leds(uint32_t buttons, uint32_t keys);
+/* ... and the levels under lit, where the hardware has them (a light lit is lit, whatever else is asked of it):
+ * mid, about an eighth of lit; glow, about a thirtieth: enough to find a button in the dark; breath: slowly up
+ * to about half and down again, for what waits. Buttons as in hal_leds (PLAY's green light breathes by
+ * LED_PLAY_BREATH there) */
+static void hal_leds_more(uint32_t mid_buttons, uint32_t mid_keys, uint32_t glow_buttons, uint32_t glow_keys, uint32_t breath_buttons);
 /* a note out to a computer or another instrument (USB-MIDI): status, two data bytes. Called from the audio
  * context, or from the main loop inside hal_lock */
 static void hal_midi_out(uint32_t status, uint32_t d1, uint32_t d2);
@@ -51,5 +58,11 @@ static uint32_t hal_load(void);   /* lit: bit b the button labelled b, bit k key
 /* provided by the app */
 static void app_init(void);
 static void app_tick(void);               /* the main loop, about every 15 ms */
+/* a second core, where there is one (the FM-1 has two; the audio context only): hal_c1_run hands it fn(arg) and
+ * returns 1, or 0 when there is none to take it (then the caller does it); hal_c1_wait waits for it: 0 done,
+ * anything else it did not finish and does not run any more (the caller does the work). One job at a time */
+static int hal_c1_on(void);
+static int hal_c1_run(void (*fn)(uint32_t), uint32_t arg);
+static int hal_c1_wait(void);
 static void app_audio(int32_t *out);      /* AUDIO_BLOCK stereo frames, interleaved, signed Q23; audio context */
 #endif

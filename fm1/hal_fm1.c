@@ -21,10 +21,14 @@
 #endif
 #define FELUCCA_USB_PRODUCT "orrery"     /* the name a computer shows (usb.c) */
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")
+#define FM1_CPU1 1                        /* the second core is built in (felucca-bsp chip/fm1_cpu1.h): src/synth.c hands it tracks */
+#define FM1_CPU1_FALLBACK 1               /* a misread, a fault or a late job on it: it is retired, one core until power-off */
+#define ORRERY_BUILD 0x01000100u          /* a number of this build: a bar on the second core set by another build is lifted */
 #include "fm1_time.h"
 #include "fm1_sys.h"
 #include "fm1_irq.h"
 #include "fm1_guard.h"
+#include "fm1_cpu1.h"
 #include "fm1_timer.h"
 #include "fm1_input.h"
 #include "fm1_audio.h"
@@ -176,11 +180,59 @@ static void hal_input(hal_input_t *in)
     in->battery = batt_level;
     in->usb_power = usb.config && !usb.suspended;   /* (a charger without a computer cannot be told from the battery) */
 }
+/* where a matrix id's light is: column << 3 | row bit, 0xFF none (looked up once) */
+static uint8_t led_at[14 + NKEYS];
+static void led_find(void)
+{
+    uint32_t id, p, r;
+    for (id = 0; id < sizeof led_at; id++) {
+        led_at[id] = 0xFF;
+        for (p = 0; p < FM1_NCOL; p++)
+            for (r = 1; r < 5u; r++)
+                if (FM1_KEYMAP[r][p] == (int8_t)id)
+                    led_at[id] = (uint8_t)(p << 3 | r);
+    }
+}
+static void led_level(uint8_t *level, uint32_t id, uint32_t on)
+{
+    uint32_t q = led_at[id];
+    if (q == 0xFFu)
+        return;
+    if (on)
+        level[q >> 3] |= (uint8_t)(1u << (q & 7u));
+    else
+        level[q >> 3] &= (uint8_t)~(1u << (q & 7u));
+}
+static void hal_leds_more(uint32_t mid_buttons, uint32_t mid_keys, uint32_t glow_buttons, uint32_t glow_keys, uint32_t breath_buttons)
+{
+    uint32_t i;
+    for (i = 0; i < NB; i++) {            /* (the mid level sits on the glow; what breathes is in neither: fm1_input.h) */
+        uint32_t br = (breath_buttons >> i) & 1u, mid = ((mid_buttons >> i) & 1u) && !br;
+        led_level(fm1_led_breath, BTN_ID[i], br);
+        led_level(fm1_led_mid, BTN_ID[i], mid);
+        led_level(fm1_led_dim, BTN_ID[i], (mid || ((glow_buttons >> i) & 1u)) && !br);
+    }
+    for (i = 0; i < NKEYS; i++) {
+        uint32_t mid = (mid_keys >> i) & 1u;
+        led_level(fm1_led_mid, 14u + i, mid);
+        led_level(fm1_led_dim, 14u + i, mid || ((glow_keys >> i) & 1u));
+    }
+}
 static void hal_leds(uint32_t buttons, uint32_t keys)
 {
     uint32_t i;
     for (i = 0; i < NB; i++)
         fm1_led_key(BTN_ID[i], (buttons >> i) & 1u);
+    /* PLAY's second, green light is not in the key matrix (no key there): column 8, row bit 1 (Felucca's
+     * ui_input.c LED_PLAY_GREEN). The one the matrix has under PLAY is red */
+    if ((buttons >> LED_PLAY_GREEN) & 1u)
+        fm1_led[8] |= 2u;
+    else
+        fm1_led[8] &= (uint8_t)~2u;
+    if ((buttons >> LED_PLAY_BREATH) & 1u)        /* (an LED lit does not breathe: the two are never asked for together) */
+        fm1_led_breath[8] |= 2u;
+    else
+        fm1_led_breath[8] &= (uint8_t)~2u;
     for (i = 0; i < NKEYS; i++)
         fm1_led_key(14u + i, (keys >> i) & 1u);
 }
@@ -357,6 +409,12 @@ static void to_uboot(void)                /* the chip's own update mode: the way
     fm1_enter_uboot();
 }
 
+/* the second core (hal.h): the worker of felucca-bsp's fm1_cpu1.h. Off (it did not start, or it was retired): the
+ * caller does everything, as with one core */
+static int hal_c1_on(void) { return fm1_cpu1_on; }
+static int hal_c1_run(void (*fn)(uint32_t), uint32_t arg) { return fm1_cpu1_run(fn, arg); }
+static int hal_c1_wait(void) { return fm1_cpu1_wait(); }
+
 #include "../src/orrery.c"
 
 /* notes, program change and bank select from a computer or a keyboard over USB-MIDI */
@@ -383,6 +441,8 @@ static void app_main(void)
         ota_boot_cleanup();               /* what an interrupted update left behind */
     lcd_init();
     fm1_input_init();
+    led_find();
+    fm1_led_dim_level(0);
     fm1_adc_init();
     (void)fm1_adc_read(FM1_ADC_MASTER);
     {
@@ -397,6 +457,12 @@ static void app_main(void)
     }
     app_init();
     syn.master = (uint32_t)(master_knob / 16);
+    /* the second core, at power-on, before the audio and the timers run (started later it never reaches its
+     * entry: Melodee's and X0X's finding), interrupts still off. Not after a failed start: one core then. No
+     * answer, or a bar from a failure before (until power-off): one core, and everything works as before */
+    fm1_cpu1_bar_build(ORRERY_BUILD);
+    if (!guard.failed)
+        fm1_cpu1_start();
     audio_start();
     usb_start();
     fm1_timer5_start(isr_timer5, 4);
@@ -454,6 +520,8 @@ static void app_main(void)
 void fm1_cstart(void)
 {
     uint32_t *s, *d;
+    fm1_cpu1_stop();                      /* (after Jangada, X0X: a second core still running from before this reset
+                                           * would read the RAM cleared below) */
     fm1_time_init();
     fm1_wdt_arm(0x0D);
     if (guard.magic != 0x4F524231u || guard.pending > 1u || guard.failed > 1u) {

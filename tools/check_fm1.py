@@ -24,8 +24,21 @@ fails = []
 if img[:4].hex() != "04818000":
     fails.append(f"image starts with {img[:4].hex()}, not the entry stub")
 text, ram = dis.split("Disassembly of section .ram_text:") if ".ram_text:" in dis else (dis, "")
-if re.search(r"\bcall\b", ram):
-    fails.append(".ram_text contains calls")
+# RAM code runs with the flash off: no calls into the flash. The second core's waiting loop (.c1_text, in .ram_text
+# between _c1_start and _c1_end) calls only its job, through the pointer core 0 handed it (a register: "call rN")
+def symv(name):
+    m = re.search(r"^([0-9a-f]{8}) .*\s" + name + r"$", syms, re.M)
+    return int(m[1], 16) if m else 0
+c1_lo, c1_hi, c1_insns = symv("_c1_start"), symv("_c1_end"), 0
+for ln in ram.splitlines():
+    m = re.match(r"\s*([0-9a-f]+):\s+(?:[0-9a-f]{2} )+\s*(.*)", ln)
+    if not m or not re.search(r"\bcall\b", m[2]):
+        c1_insns += bool(m) and c1_lo <= int(m[1], 16) < c1_hi
+        continue
+    if not (c1_lo <= int(m[1], 16) < c1_hi and re.search(r"\bcall\s+r\d+\b", m[2])):
+        fails.append(f".ram_text contains a call: {ln.strip()}")
+if not c1_insns:
+    fails.append(".c1_text: the second core's waiting loop is missing")
 funcs = sorted((int(m[1], 16), m[2]) for m in re.finditer(r"^([0-9a-f]{8}) .{7} \.text\S*\s+[0-9a-f]+ (\S+)$", syms, re.M))
 starts = [a for a, _ in funcs]
 per = {}

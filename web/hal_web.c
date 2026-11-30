@@ -43,8 +43,19 @@ static int hal_store_write(const void *base, uint32_t total, uint32_t from, uint
     web_writes++;
     return 0;
 }
+/* a second core for the tests: it takes the job and has it done at once (the split's sums and bookkeeping are
+ * checked that way; that two cores do not get in each other's way is the device's to show) */
+static int web_c1;
+static int hal_c1_on(void) { return web_c1; }
+static int hal_c1_run(void (*fn)(uint32_t), uint32_t arg) { if (!web_c1) return 0; fn(arg); return 1; }
+static int hal_c1_wait(void) { return 0; }
 static uint32_t web_led_btn, web_led_key;
 static void hal_leds(uint32_t buttons, uint32_t keys) { web_led_btn = buttons; web_led_key = keys; }
+static uint32_t web_mid_btn, web_mid_key, web_glow_btn, web_glow_key, web_breath_btn;
+static void hal_leds_more(uint32_t mid_buttons, uint32_t mid_keys, uint32_t glow_buttons, uint32_t glow_keys, uint32_t breath_buttons)
+{
+    web_mid_btn = mid_buttons; web_mid_key = mid_keys; web_glow_btn = glow_buttons; web_glow_key = glow_keys; web_breath_btn = breath_buttons;
+}
 static uint32_t web_midi_n, web_midi_last;   /* what went out over MIDI: how many messages, the last one */
 static void hal_midi_out(uint32_t status, uint32_t d1, uint32_t d2)
 {
@@ -204,5 +215,21 @@ EXPORT uint8_t *web_nor(void) { return nor; }
 EXPORT uint32_t web_nor_size(void) { return sizeof nor; }
 EXPORT void web_nor_erase(void) { memset(nor, 0xFF, sizeof nor); }
 EXPORT uint32_t web_flash_writes_count(void) { return web_writes; }
-EXPORT uint32_t web_lit_buttons(void) { return web_led_btn | ((web_led_btn >> B_PLAY) & 1u) << 14; }
+/* (bit LED_PLAY_GREEN: PLAY's green light; breathing: here, on and off slowly) */
+EXPORT uint32_t web_lit_buttons(void) { return web_led_btn | (((web_led_btn >> LED_PLAY_BREATH) & 1u) && (web_now / 450u) % 2u ? 1u << LED_PLAY_GREEN : 0u); }
 EXPORT uint32_t web_lit_keys(void) { return web_led_key; }
+EXPORT void web_test_cores(uint32_t two) { web_c1 = two != 0u; }
+EXPORT uint32_t web_test_shared(void) { return blk.shared; }   /* the tracks the second core took last block (bit t: part t) */
+/* the levels under lit: 0 mid buttons, 1 mid keys, 2 glow buttons, 3 glow keys, 4 breathing buttons (for the tests);
+ * for the page a breath is the mid level and the glow in turn */
+EXPORT uint32_t web_lit_level(uint32_t which)
+{
+    uint32_t up = (web_now / 450u) % 2u;
+    switch (which) {
+    case 0: return web_mid_btn | (up ? web_breath_btn : 0u);
+    case 1: return web_mid_key;
+    case 2: return web_glow_btn | (up ? 0u : web_breath_btn);
+    case 3: return web_glow_key;
+    default: return web_breath_btn;
+    }
+}

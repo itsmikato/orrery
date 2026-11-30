@@ -52,7 +52,7 @@ footer a { color: inherit; }
 <header>
   <h1>orrery</h1>
   <p>cheat sheet · for the M-VAVE FM-1</p>
-  <p>v1.0</p>
+  <p>v1.0.1</p>
 </header>
 
 <p class="lead">
@@ -94,7 +94,7 @@ footer a { color: inherit; }
   <table>
     <tr><td>EDIT · ENV</td><td>the picked operator off and on</td></tr>
     <tr><td>FX</td><td>the picked effect off and on</td></tr>
-    <tr><td>ARP</td><td>HOLD: keys collect notes · again, LOOP: the notes go round and the keys play over them</td></tr>
+    <tr><td>ARP</td><td>HOLD: the keys collect notes · again, LOOP: the notes go round and the keys play over them · again, HOLD · held: neither, the notes let go</td></tr>
     <tr><td>SEQ, playing</td><td>the picked track silent and back</td></tr>
     <tr><td>SEQ, stopped</td><td>the step under the cursor off and on · in STEP: a rest</td></tr>
   </table>
@@ -117,7 +117,7 @@ footer a { color: inherit; }
     <tr><td><b class="rec">REC</b> once</td><td>REC: it waits. The first key starts the loop and is its first note; what you play lands on the nearest step and lasts as long as you held it. A tick marks the beat.</td></tr>
     <tr><td><b class="rec">REC</b> twice</td><td>STEP: the loop stands still, a key or chord a step, SEL a rest</td></tr>
     <tr><td><b class="rec">REC</b> again</td><td>off · while it plays, REC is just recording on and off</td></tr>
-    <tr><td><b>PLAY</b></td><td>starts and stops the loop</td></tr>
+    <tr><td><b>PLAY</b></td><td>starts and stops the loop<br><small>its light: green, it runs · amber, the bar's first beat · red, stopped with a loop to play · breathing, REC waits for a key</small></td></tr>
     <tr><td>SELECT</td><td>the track. The one you leave keeps its sound and plays on with it; the one you pick is the sound in your hands, so PRESETS and every page change it.</td></tr>
     <tr><td><i class="k1">step</i></td><td>the cursor, round the loop</td></tr>
     <tr><td><i class="k2">rate</i></td><td>how finely this track divides the loop: 1/4 … 1/32, triplets too</td></tr>
@@ -125,6 +125,19 @@ footer a { color: inherit; }
     <tr><td><i class="k4">length</i></td><td>the loop: 1, 2, 3 or 4 bars, for all tracks</td></tr>
     <tr><td>SEL + <b class="rec">REC</b></td><td>takes back the last recording, emptying or copy on this track · again: brings it back</td></tr>
     <tr><td>SEL + SELECT</td><td>copies this track's notes onto the next one that way and goes there</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2>The lights</h2>
+  <table>
+    <tr><td>a page's button</td><td>lit: the page you are on · the others glow faintly, to find them in the dark</td></tr>
+    <tr><td>FX · ARP · SEQ</td><td>lit while an effect is on, while that mode runs</td></tr>
+    <tr><td>SEL</td><td>lit: what SELECT picked is on</td></tr>
+    <tr><td>SAVE</td><td>breathing: something is changed and not stored yet</td></tr>
+    <tr><td>REC</td><td>lit: recording · blinking: STEP</td></tr>
+    <tr><td>OCT− / OCT+</td><td>the side you are shifted to: dim one octave, lit two, blinking three</td></tr>
+    <tr><td>the keys</td><td>lit: the notes sounding on the picked track · dim: the other tracks' · stopped: dim, every note the track has</td></tr>
   </table>
 </section>
 

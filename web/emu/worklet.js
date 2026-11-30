@@ -147,7 +147,7 @@ if (typeof registerProcessor === "function") {
     publish() {
       const ex = this.ex, mem = ex.memory.buffer;
       const msg = { type: "frame" };
-      const leds = [ex.web_lit_buttons(), ex.web_lit_keys()];
+      const leds = [ex.web_lit_buttons(), ex.web_lit_keys(), ex.web_lit_level(0), ex.web_lit_level(1), ex.web_lit_level(2), ex.web_lit_level(3)];
       const key = leds.join(",");
       if (key !== this.sentLeds) {
         this.sentLeds = key;

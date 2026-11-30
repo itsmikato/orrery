@@ -98,9 +98,79 @@ static void fx_set_track(uint32_t part, uint32_t on, const uint8_t (*p)[3])
     memcpy(fx.tp[part - 1u], p, sizeof fx.tp[0]);
 }
 
-/* n samples: the parts that sound (bit t of parts; part t's are in[t * n ..], mono, Q23) through their own
- * effects and the shared ones into l[] and r[] */
-static void fx_block(const int32_t *in, uint32_t parts, int32_t *l, int32_t *r, uint32_t n)
+/* A block of the parts' sound on its way to the shared effects: what stays dry, and what each shared effect is
+ * sent. Two of them when two cores share the parts: each core adds into its own, and they are added up after */
+typedef struct { int32_t dry[FM6_N], ch[FM6_N], dl[FM6_N], rv[FM6_N]; } fx_sum_t;
+
+/* part t's n samples (in[], mono, Q23) through its own effects (distortion, filter, phaser: its own state and
+ * settings, nobody else's), added into s. A part is one core's for the block: this touches nothing shared */
+static void fx_own(uint32_t t, const int32_t *in, uint32_t n, fx_sum_t *s)
+{
+    const uint8_t *on = t ? fx.ton[t - 1u] : fx.on, *p;
+    const uint8_t (*set)[3] = t ? fx.tp[t - 1u] : fx.p;
+    fx_own_t *o = &fx.own[t];
+    uint32_t i, k;
+    for (i = 0; i < n; i++) {
+        int32_t x = in[i];
+        if (on[FX_DIST]) {            /* gain into a soft clip (1.5 c - 0.5 c^3), a tone low-pass, a level */
+            int32_t c, y;
+            p = set[FX_DIST];
+            /* the drive: a single note (about 2^19 here) is a quarter of the way to the ceiling at GAIN 0 and
+             * far over it from the middle up; out again at about the level a chord comes in */
+            c = sat16(((x >> 6) * (8 + p[0] * 5)) >> 3);
+            y = (3 * c - mq15c(mq15c(c, c), c)) / 2;
+            o->d_lp += mq15c((y << 6) - o->d_lp, 1500 + p[1] * 300);
+            x = o->d_lp / 100 * p[2];
+        }
+        if (on[FX_FILTER]) {          /* low, band or high pass with resonance */
+            int32_t fc, q, high = 0;
+            p = set[FX_FILTER];
+            fc = fx.cut[p[1] > 99 ? 99 : p[1]];
+            q = 65536 - p[2] * 622;   /* damping: 2 (none) .. 0.1 */
+            if (q > 62000 - fc)       /* this filter only stays stable while damping < 2 - f: at a high cutoff */
+                q = 62000 - fc;       /* it gets less (a little resonance comes with it) */
+            for (k = 0; k < 2u; k++) {
+                o->f_low += mq15c(o->f_band, fc);
+                high = x - o->f_low - mq15c(o->f_band, q);
+                o->f_band += mq15c(high, fc);
+                o->f_band = o->f_band > (1 << 27) ? 1 << 27 : o->f_band < -(1 << 27) ? -(1 << 27) : o->f_band;
+                o->f_low = o->f_low > (1 << 27) ? 1 << 27 : o->f_low < -(1 << 27) ? -(1 << 27) : o->f_low;
+            }
+            x = p[0] == 0 ? o->f_low : p[0] == 1 ? o->f_band : high;
+            x = x > (1 << 25) ? 1 << 25 : x < -(1 << 25) ? -(1 << 25) : x;
+        }
+        if (on[FX_PHASER]) {          /* four all-pass stages swept by a triangle, fed back into themselves and */
+            int32_t tri, a, y;        /* mixed with the dry sound: two notches travelling up and down */
+            p = set[FX_PHASER];
+            o->ph_lfo += (5u + p[0] * 5u) * 974u;               /* 0.05 .. 5 Hz */
+            tri = (int32_t)(o->ph_lfo >> 16);
+            tri = tri < 32768 ? tri : 65535 - tri;
+            /* the stages' coefficient: 0.97 (their turning point near 200 Hz) down to, at full DEPTH, 0.36
+             * (near 5 kHz); the first notch lies at 0.4 of the turning point, the second at 2.4 */
+            a = 31800 - (((32767 - tri) * (p[1] * 200)) >> 15);
+            y = x + o->ph_fb / 2;     /* (feedback 0.5: the notches' edges sharper) */
+            y = y > (1 << 26) ? 1 << 26 : y < -(1 << 26) ? -(1 << 26) : y;
+            for (k = 0; k < 4u; k++) {
+                int32_t z = o->ph_z[k] - mq15c(y, a);
+                o->ph_z[k] = y + mq15c(z, a);
+                y = z;
+            }
+            o->ph_fb = y;
+            k = p[2] * 192u / 100u;   /* the share of the swept sound: half (the deepest notches) from MIX 67 on */
+            x += (y - x) / 256 * (int32_t)(k > 128u ? 128u : k);
+        }
+        s->dry[i] += x;                   /* and as much of it into each shared effect as its own MIX says */
+        if (on[FX_CHORUS])
+            s->ch[i] += x / 100 * set[FX_CHORUS][2];
+        if (on[FX_DELAY])
+            s->dl[i] += x / 100 * set[FX_DELAY][2];
+        if (on[FX_REVERB])
+            s->rv[i] += x / 100 * set[FX_REVERB][2];
+    }
+}
+
+/* ... and the sum of all parts through the shared effects (chorus, delay, reverb) into l[] and r[] */
+static void fx_shared(const fx_sum_t *s, int32_t *l, int32_t *r, uint32_t n)
 {
     const uint8_t *p;
     uint32_t i, k, t, run_ch = 0, run_dl = 0, run_rv = 0;
@@ -111,70 +181,7 @@ static void fx_block(const int32_t *in, uint32_t parts, int32_t *l, int32_t *r, 
         run_rv |= on[FX_REVERB];
     }
     for (i = 0; i < n; i++) {
-        int32_t dry = 0, to_ch = 0, to_dl = 0, to_rv = 0, xl, xr, wet_ch = 0, wet_dl = 0;
-        for (t = 0; t < FX_PARTS; t++) {
-            const uint8_t *on = t ? fx.ton[t - 1u] : fx.on;
-            const uint8_t (*set)[3] = t ? fx.tp[t - 1u] : fx.p;
-            fx_own_t *o = &fx.own[t];
-            int32_t x;
-            if (!((parts >> t) & 1u))
-                continue;
-            x = in[t * n + i];
-            if (on[FX_DIST]) {            /* gain into a soft clip (1.5 c - 0.5 c^3), a tone low-pass, a level */
-                int32_t c, y;
-                p = set[FX_DIST];
-                /* the drive: a single note (about 2^19 here) is a quarter of the way to the ceiling at GAIN 0 and
-                 * far over it from the middle up; out again at about the level a chord comes in */
-                c = sat16(((x >> 6) * (8 + p[0] * 5)) >> 3);
-                y = (3 * c - mq15c(mq15c(c, c), c)) / 2;
-                o->d_lp += mq15c((y << 6) - o->d_lp, 1500 + p[1] * 300);
-                x = o->d_lp / 100 * p[2];
-            }
-            if (on[FX_FILTER]) {          /* low, band or high pass with resonance */
-                int32_t fc, q, high = 0;
-                p = set[FX_FILTER];
-                fc = fx.cut[p[1] > 99 ? 99 : p[1]];
-                q = 65536 - p[2] * 622;   /* damping: 2 (none) .. 0.1 */
-                if (q > 62000 - fc)       /* this filter only stays stable while damping < 2 - f: at a high cutoff */
-                    q = 62000 - fc;       /* it gets less (a little resonance comes with it) */
-                for (k = 0; k < 2u; k++) {
-                    o->f_low += mq15c(o->f_band, fc);
-                    high = x - o->f_low - mq15c(o->f_band, q);
-                    o->f_band += mq15c(high, fc);
-                    o->f_band = o->f_band > (1 << 27) ? 1 << 27 : o->f_band < -(1 << 27) ? -(1 << 27) : o->f_band;
-                    o->f_low = o->f_low > (1 << 27) ? 1 << 27 : o->f_low < -(1 << 27) ? -(1 << 27) : o->f_low;
-                }
-                x = p[0] == 0 ? o->f_low : p[0] == 1 ? o->f_band : high;
-                x = x > (1 << 25) ? 1 << 25 : x < -(1 << 25) ? -(1 << 25) : x;
-            }
-            if (on[FX_PHASER]) {          /* four all-pass stages swept by a triangle, fed back into themselves and */
-                int32_t tri, a, y;        /* mixed with the dry sound: two notches travelling up and down */
-                p = set[FX_PHASER];
-                o->ph_lfo += (5u + p[0] * 5u) * 974u;               /* 0.05 .. 5 Hz */
-                tri = (int32_t)(o->ph_lfo >> 16);
-                tri = tri < 32768 ? tri : 65535 - tri;
-                /* the stages' coefficient: 0.97 (their turning point near 200 Hz) down to, at full DEPTH, 0.36
-                 * (near 5 kHz); the first notch lies at 0.4 of the turning point, the second at 2.4 */
-                a = 31800 - (((32767 - tri) * (p[1] * 200)) >> 15);
-                y = x + o->ph_fb / 2;     /* (feedback 0.5: the notches' edges sharper) */
-                y = y > (1 << 26) ? 1 << 26 : y < -(1 << 26) ? -(1 << 26) : y;
-                for (k = 0; k < 4u; k++) {
-                    int32_t z = o->ph_z[k] - mq15c(y, a);
-                    o->ph_z[k] = y + mq15c(z, a);
-                    y = z;
-                }
-                o->ph_fb = y;
-                k = p[2] * 192u / 100u;   /* the share of the swept sound: half (the deepest notches) from MIX 67 on */
-                x += (y - x) / 256 * (int32_t)(k > 128u ? 128u : k);
-            }
-            dry += x;                     /* and as much of it into each shared effect as its own MIX says */
-            if (on[FX_CHORUS])
-                to_ch += x / 100 * set[FX_CHORUS][2];
-            if (on[FX_DELAY])
-                to_dl += x / 100 * set[FX_DELAY][2];
-            if (on[FX_REVERB])
-                to_rv += x / 100 * set[FX_REVERB][2];
-        }
+        int32_t dry = s->dry[i], to_ch = s->ch[i], to_dl = s->dl[i], to_rv = s->rv[i], xl, xr, wet_ch = 0, wet_dl = 0;
         xl = xr = dry;
         if (run_ch) {                     /* a short delay swept by a sine, a quarter turn apart left and right */
             int32_t tap[2];

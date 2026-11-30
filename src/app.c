@@ -54,6 +54,7 @@ static const value_t VALUES[NVALUES] = {
 };
 static void draw_sound(void);
 static void app_track(uint32_t to);
+static void app_say(const char *word, uint16_t col);
 static void draw_env(void);
 static void draw_lfo(void);
 static void draw_glo(void);
@@ -153,6 +154,10 @@ static struct {
     uint8_t cursor;                       /* SEQ: the step SELECT picked */
     uint8_t rec, rec_open;                /* SEQ: recording (1 REC: as it is played, 2 STEP: key by key); a step is taking the keys held now */
     uint32_t rec_from;                    /* ... and where the loop was when it began */
+    uint32_t sel_t0;                      /* ARP: SEL held since (0: not, 1: done) */
+    const char *say;                      /* a state just changed by hand: its word, large over the picture for a moment ... */
+    uint32_t say_at;                      /* ... since when (ms, 0: nothing) */
+    uint16_t say_col;
     uint32_t glo_ms, glo_key_ms;          /* GLO's picture: when it was last drawn; when a key was last played */
     int32_t glo_pitch;                    /* ... where GLIDE's note is on the scale: semitones from the middle, Q8 */
     int8_t glo_key;                       /* ... the key played last, in semitones from the keyboard's middle */
@@ -560,8 +565,12 @@ static void app_save(uint32_t dst)
     store_settings();
     if (!store_put(0, (uint32_t)((uint8_t *)store.sound - (uint8_t *)&store)) &&
         !store_put((uint32_t)((uint8_t *)sd - (uint8_t *)&store), sizeof *sd) &&
-        !store_put((uint32_t)((uint8_t *)&store.trk - (uint8_t *)&store), sizeof store.trk))
+        !store_put((uint32_t)((uint8_t *)&store.trk - (uint8_t *)&store), sizeof store.trk)) {
         app.saved_until = hal_ms() + 1000u;
+        app_say("SAVED", C_GREEN);
+    } else {
+        app_say("NOT SAVED", C_RED);      /* (the flash did not take it) */
+    }
 }
 
 /* the 128 factory sounds, every effect off at its usual settings; none of yours, no patterns */
@@ -1192,6 +1201,15 @@ static void app_init(void)
 }
 
 /* ------------------------------------------------------------------ input --- */
+/* what a button just changed, said large over the picture for a moment: REC / STEP / OFF, HOLD / LOOP, PLAY / STOP.
+ * A state that changes what the keys do is not to be missed */
+static void app_say(const char *word, uint16_t col)
+{
+    app.say = word;
+    app.say_col = col;
+    app.say_at = hal_ms() | 1u;
+}
+
 /* a mode (the arpeggiator, the sequencer) on or off: nothing left sounding, the transport stopped */
 static void app_mode(uint32_t mode)
 {
@@ -1325,6 +1343,7 @@ static void app_input(void)
             store_put(0, sizeof store);
             app.note = "FACTORY RESET";
             app.note_until = hal_ms() + 2500u;
+            app_say("FACTORY RESET", C_ORANGE);
         }
     }
     if (play.mode == PM_SEQ && app.page == PG_SEQ) {   /* SEQ: REC held 0.7 s empties the picked track, playing or not (the others go on) */
@@ -1346,6 +1365,7 @@ static void app_input(void)
             app.rec_open = 0;
             app.note = "CLEARED";
             app.note_until = hal_ms() + 1200u;
+            app_say("CLEARED", C_ORANGE);
         }
     }
     /* SAVE, held 0.7 s: the sound as it is now goes into the place it is in, over what was there. Every one of
@@ -1361,8 +1381,12 @@ static void app_input(void)
         if (app.page == PG_SEQ) {
             store_settings();
             if (!store_put(0, (uint32_t)((uint8_t *)store.sound - (uint8_t *)&store)) &&
-                !store_put((uint32_t)((uint8_t *)&store.trk - (uint8_t *)&store), sizeof store.trk))
+                !store_put((uint32_t)((uint8_t *)&store.trk - (uint8_t *)&store), sizeof store.trk)) {
                 app.seq_saved_until = hal_ms() + 1800u;
+                app_say("SAVED", C_GREEN);
+            } else {
+                app_say("NOT SAVED", C_RED);
+            }
         } else {
             app_save(app.voice);
         }
@@ -1380,6 +1404,19 @@ static void app_input(void)
             app.mode_t0 = hal_ms() | 2u;
         }
         app.page = (uint8_t)k;
+    }
+    if (!(in.buttons & (1u << B_SEL)) || app.page != PG_ARP) {   /* ARP: SEL held 0.7 s: no HOLD, no LOOP, the notes let go: */
+        app.sel_t0 = 0;                                          /* it plays the keys held down, as at first */
+    } else if (!app.sel_t0) {
+        app.sel_t0 = hal_ms() | 2u;
+    } else if (app.sel_t0 != 1u && (int32_t)(hal_ms() - app.sel_t0) > 700) {
+        uint32_t lk = hal_lock();
+        app.sel_t0 = 1;
+        play.hold = 0;
+        play.nkeys = 0;
+        hal_unlock(lk);
+        play_restart();
+        app_say("OFF", C_GREY);
     }
     if (!(in.buttons & (1u << B_FX))) {   /* FX held 0.7 s: every effect off */
         app.fx_t0 = 0;
@@ -1402,6 +1439,7 @@ static void app_input(void)
     if (play.mode == PM_ARP && (pressed & (1u << B_PLAY))) {   /* PLAY / STOP: the arpeggiator stops with its notes */
         play.arp_stop = !play.arp_stop;                        /* kept, and starts again from the first */
         play_restart();
+        app_say(play.arp_stop ? "STOP" : "PLAY", play.arp_stop ? C_ORANGE : C_WHITE);
     }
     if (play.mode == PM_SEQ) {            /* the transport */
         if (pressed & (1u << B_PLAY)) {
@@ -1419,12 +1457,17 @@ static void app_input(void)
             app_sel_undo();
             app.note = take_back() ? "TAKEN BACK" : "NOTHING TO TAKE BACK";
             app.note_until = hal_ms() + 1200u;
+            if (app.note[0] == 'T')
+                app_say("TAKEN BACK", C_WHITE);
+            else
+                app_say("NOTHING", C_GREY);
         } else if (pressed & (1u << B_REC)) {
             if (!app.rec)
                 app.take_open = 0;        /* a recording begins: what the track holds now is what SEL + REC brings back */
             app.rec_was = app.rec;
             app.rec = (uint8_t)(play.playing ? !app.rec : (app.rec + 1u) % 3u);
             app.rec_open = 0;
+            app_say(app.rec == 2u ? "STEP" : app.rec ? "REC" : "OFF", app.rec ? C_RED : C_GREY);
         }
     }
 
@@ -1450,6 +1493,7 @@ static void app_input(void)
             app.rec_open = 0;
             app.note = "COPIED";
             app.note_until = hal_ms() + 1200u;
+            app_say("COPIED", C_WHITE);
         }
     } else if (in.enc[EN_SELECT] && app.page == PG_SEQ) {   /* SELECT picks what the page is about, as on the others: the track */
         app.take_open = 0;
@@ -1466,13 +1510,19 @@ static void app_input(void)
             app.op_off ^= (uint8_t)(1u << app.op);
             changed = 1;
         } else if (app.page == PG_ARP) {
-            play.hold = play.hold == 1u ? 2u : 1u;   /* HOLD: the keys collect notes; again, LOOP: the notes go
-                                                      * round and the keys play over them; again, HOLD: to change them */
+            /* HOLD: the keys collect notes; again, LOOP: the notes go round and the keys play over them; again,
+             * HOLD: to change them. SEL held: neither, the notes let go (below) */
+            play.hold = play.hold == 1u ? 2u : 1u;
+            app_say(play.hold == 2u ? "LOOP" : "HOLD", C_WHITE);
         } else if (app.page == PG_SEQ) {  /* playing: the picked track silent and back; recording: a rest; else: the cursor's step */
             app.sel_did = 0;
             if (play.playing) {
                 play.mute ^= (uint8_t)(1u << play.pattern);
                 app.sel_did = 1;
+                if ((play.mute >> play.pattern) & 1u)
+                    app_say("MUTE", C_GREY);
+                else
+                    app_say("ON", C_WHITE);
             } else if (app.rec == 2u) {   /* recording step by step: a rest. The step is left empty and the cursor moves on */
                 seq_step_t *st = seq_step(play.pattern, app.cursor);
                 take_begin();
@@ -1850,6 +1900,23 @@ static void draw_sound(void)
         draw_op_title();
 }
 
+/* a state that changes what the keys do, top right of the picture, its right edge at xr: its word black on a
+ * plate of its colour, or (frame) in a frame of it. Returns where its left edge is, for another beside it */
+static int32_t draw_plate(int32_t xr, const char *w, uint16_t c, int plate)
+{
+    int32_t tw = g_text_w(&font_s, w), x0 = xr - tw - 5;
+    if (plate) {
+        g_rect(x0, 58, tw + 9, 16, c);
+    } else {
+        g_rect(x0, 58, tw + 9, 1, c);
+        g_rect(x0, 73, tw + 9, 1, c);
+        g_rect(x0, 58, 1, 16, c);
+        g_rect(x0 + tw + 8, 58, 1, 16, c);
+    }
+    g_text_r(xr, 62, &font_s, w, plate ? C_BLACK : c);
+    return x0;
+}
+
 /* ARP's picture: the notes of one pass, left to right in the order they are played, as high as their pitch;
  * the one sounding large; notes collected with HOLD solid, keys held down hollow; the octaves added green.
  * The line from each note to the next is orange for as much of the way as GATE lets the note last. No note:
@@ -1858,6 +1925,14 @@ static void draw_arp(void)
 {
     uint8_t k[ARP_KEYS];
     uint32_t nk = play.nkeys, i, j, total, lo, hi;
+    {   /* HOLD (the keys collect notes): a white plate; LOOP (the notes go round, the keys play): a white frame;
+         * stopped: an orange plate beside it */
+        int32_t xr = 232;
+        if (play.hold)
+            xr = draw_plate(xr, play.hold == 2u ? "LOOP" : "HOLD", C_WHITE, play.hold == 1u) - 6;
+        if (play.arp_stop)
+            draw_plate(xr, "STOP", C_ORANGE, 1);
+    }
     int32_t px = 0, py = 0;
     static uint8_t was[ARP_KEYS], was_n;   /* the last notes there were: shown faint while there are none */
     int ghost = 0;
@@ -1987,11 +2062,11 @@ static void draw_seq(void)
         uint32_t now = play.playing && play.tstep[t] ? (play.tstep[t] - 1u) % len : 255u;
         uint32_t seg = 40u * play.bars, small = len > 32u * play.bars;   /* (many steps to a bar: drawn smaller) */
         uint16_t rail = picked ? hot(3) ? KNOB_COL[3] : C_DARK : RGB(34, 34, 38);   /* LENGTH being turned: the picked line in its colour */
-        seq_at(t, 0, &px, &py);           /* the line itself; three and four bars: the picked track's only, the
-                                           * others are their notes (four lines through one middle: a knot) */
-        for (i = 1; i <= seg && (picked || play.bars < 3u); i++) {
+        seq_at(t, 0, &px, &py);           /* the line itself, every track's, at every length */
+        for (i = 1; i <= seg; i++) {
             seq_at(t, i == seg ? 0u : i * 65536u / seg, &x, &y);
-            g_line(px, py, x, y, rail);
+            if (!muted || (i & 3u) < 2u)  /* (a silent track's line: dashed) */
+                g_line(px, py, x, y, rail);
             px = x;
             py = y;
         }
@@ -2038,17 +2113,18 @@ static void draw_seq(void)
             }
         }
     }
+    /* recording, top right, where it cannot be missed: REC black on a red plate, STEP in a red frame */
     if (app.rec) {
-        const char *w = app.rec == 2u ? "STEP" : "REC";
-        g_text_r(232, 62, &font_s, w, C_RED);
+        int32_t x0 = draw_plate(232, app.rec == 2u ? "STEP" : "REC", C_RED, app.rec == 1u);
         if (app.rec == 1u && play.playing) {   /* the beat, seen: a dot for its first quarter, larger on the bar's first */
             uint32_t at = play.lpos;
             if (at % SEQ_BEAT < SEQ_BEAT / 4u)
-                g_disc(232 - g_text_w(&font_s, w) - 9, 62 + 4, at / SEQ_BEAT % 4u ? 2 : 4, C_RED);
+                g_disc(x0 - 8, 62 + 4, at / SEQ_BEAT % 4u ? 2 : 4, C_RED);
         }
     }
-    else if ((play.mute >> play.pattern) & 1u)
-        g_text_r(232, 62, &font_s, "MUTE", C_GREY);
+    if ((play.mute >> play.pattern) & 1u)    /* the picked track is silent: a grey plate (beside REC's) */
+        draw_plate(app.rec ? 232 - g_text_w(&font_s, app.rec == 2u ? "STEP" : "REC") - 5 - (app.rec == 1u && play.playing ? 20 : 6) : 232, "MUTE", C_GREY, 1);
+
 }
 
 /* ENV's picture: the selected operator's envelope, a segment a knob in the knob's colour: the attack up to
@@ -2234,6 +2310,8 @@ static void draw_glo(void)
         g_int(b + strlen(b), (int32_t)(ld >> 8 & 255u));
         strcat(b, "   VOICES ");
         g_int(b + strlen(b), syn.limit ? syn.limit : SYN_VOICES);
+        if (hal_c1_on())                  /* the second core is at work */
+            strcat(b, "   2 CORES");
         g_text(8, 62, &font_s, b, C_DARK);
     }
 }
@@ -2501,6 +2579,12 @@ static void app_draw(void)
         draw_sound();
     else
         PAGES[app.page].picture();
+    if (app.say_at && hal_ms() - app.say_at < 750u && !app.still) {   /* a state just changed by hand: large, for a moment */
+        const font_t *f = g_text_w(&font_l, app.say) <= 208 ? &font_l : &font_m;   /* (a long one: the middle size) */
+        int32_t tw = g_text_w(f, app.say);
+        g_rect(PIC_CX - tw / 2 - 8, PIC_CY - 20, tw + 16, 42, C_BLACK);
+        g_text(PIC_CX - tw / 2, f == &font_l ? PIC_CY - 13 : PIC_CY - 6, f, app.say, app.say_col);
+    }
     if (app.page == PG_SEQ && (int32_t)(app.seq_saved_until - hal_ms()) > 0) {   /* in place of the page's name, for a moment */
         g_text(8, Y_FOOT, &font_s, "SEQUENCE SAVED", C_GREEN);
         goto right;
@@ -2510,10 +2594,6 @@ static void app_draw(void)
         i = (uint32_t)g_text((int32_t)i + 8, Y_FOOT, &font_s, "SAVED", C_GREEN);
     if (app.note && (int32_t)(app.note_until - hal_ms()) > 0)
         i = (uint32_t)g_text((int32_t)i + 8, Y_FOOT, &font_s, app.note, C_ORANGE);
-    if (app.page == PG_ARP && play.hold)
-        i = (uint32_t)g_text((int32_t)i + 8, Y_FOOT, &font_s, play.hold == 2u ? "LOOP" : "HOLD", C_WHITE);
-    if (app.page == PG_ARP && play.arp_stop)
-        g_text((int32_t)i + 8, Y_FOOT, &font_s, "STOP", C_ORANGE);
     if (app.page == PG_SEQ && play.playing)
         g_text((int32_t)i + 8, Y_FOOT, &font_s, "PLAY", C_WHITE);
 right:
@@ -2531,51 +2611,148 @@ right:
     hal_present(fb);
 }
 
+/* the loop holds something to play: a step with a note on any track (looked at five times a second) */
+static uint32_t seq_holds(void)
+{
+    static uint32_t at, has;
+    uint32_t now = hal_ms(), t, i;
+    if (at && now - at < 200u)
+        return has;
+    at = now | 1u;
+    has = 0;
+    for (t = 0; t < SEQ_TRACKS && !has; t++)
+        for (i = 0; i < play.pat[t].len && !has; i++)
+            has = seq_step(t, i)->n != 0u;
+    return has;
+}
+
 /* the LEDs: the page's button; ARP and SEQ while on; PLAY and REC as the transport is; SEL while the thing
  * SELECT picked is on. The keys: the ones held, and the note the arpeggiator or the sequencer is playing, on
  * the key that plays it (an octave the keys do not reach: the same note's key in reach). On SEQ, stopped and
  * no key down: the steps that have notes */
+/* what SAVE would keep is not what is kept: the sound in the hands is not its place's any more, or the tracks
+ * are not the stored ones (looked at five times a second). SAVE breathes then: nothing is stored by itself */
+static uint32_t app_unsaved(void)
+{
+    static uint32_t at, is;
+    const sound_t *sd = &store.sound[app.voice % NSLOTS];
+    uint32_t now = hal_ms(), f, on = 0, t;
+    if (at && now - at < 200u)
+        return is;
+    at = now | 1u;
+    for (f = 0; f < FX_N; f++)
+        on |= (uint32_t)(fx.on[f] & 1u) << f;
+    is = sd->used == 1u && (memcmp(sd->patch, app.base, FP_SIZE) || sd->tone != app.tone || sd->attack != app.attack ||
+                           sd->release != app.release || sd->fx_on != on || memcmp(sd->fx_p, fx.p, sizeof fx.p));
+    for (t = 0; t < SEQ_TRACKS && !is; t++)
+        is = memcmp(play.pat[t].step, store.pat[t].step, sizeof play.pat[t].step) != 0;
+    if (!is && store.trk.magic == TRK_MAGIC)
+        is = memcmp(play.more, store.trk.more, sizeof play.more) != 0;
+    else if (!is)
+        for (t = 0; t < SEQ_TRACKS && !is; t++)
+            for (f = 0; f < SEQ_MORE && !is; f++)
+                is = play.more[t][f].n != 0u;
+    return is;
+}
+
+/* a note as a key's light: the key that plays it, or the same note's key in reach */
+static uint32_t key_light(int32_t note)
+{
+    int32_t key = note - KEY_LOWEST;
+    while (key >= NKEYS)
+        key -= 12;
+    while (key < 0)
+        key += 12;
+    return 1u << key;
+}
+
 static void app_leds(void)
 {
     uint32_t b = 1u << PAGES[app.page].button, k = app.keys, i;
+    uint32_t mid_b = 0, mid_k = 0, breath_b = 0, t;
+    /* a glow on every button but PLAY and REC (whose red would say something), to find them in the dark */
+    const uint32_t glow_b = ((1u << NB) - 1u) & ~(1u << B_PLAY | 1u << B_REC);
     for (i = 0; i < FX_N; i++)            /* FX: lit as long as any effect is on, whatever the page */
         if (fx.on[i])
             b |= 1u << B_FX;
-    if ((int32_t)(app.boot_until - hal_ms()) > 0) {   /* the start-up screen: a light runs up the keys */
-        uint32_t at = (SPLASH_MS - (app.boot_until - hal_ms())) * (NKEYS + 6u) / SPLASH_MS;
-        hal_leds(0, (7u << at >> 3) & ((1u << NKEYS) - 1u));
+    if ((int32_t)(app.boot_until - hal_ms()) > 0) {   /* the start-up screen: a light runs up the keys, its tail fading */
+        int32_t at = (int32_t)((SPLASH_MS - (app.boot_until - hal_ms())) * (NKEYS + 10u) / SPLASH_MS), d;
+        uint32_t head = 0, mid = 0, glow = 0;
+        for (i = 0; i < NKEYS; i++) {     /* behind the head: two lit, three at the mid level, five in the glow */
+            d = at - 1 - (int32_t)i;
+            if (d >= 0 && d < 2)
+                head |= 1u << i;
+            else if (d >= 2 && d < 5)
+                mid |= 1u << i;
+            else if (d >= 5 && d < 10)
+                glow |= 1u << i;
+        }
+        hal_leds(0, head);
+        hal_leds_more(0, mid, 0, glow, 0);
         return;
     }
+    /* OCT- / OCT+: the side the octave is shifted to, brighter the further: one octave the mid level, two lit,
+     * three lit and blinking */
+    if (app.octave) {
+        uint32_t bit = 1u << (app.octave < 0 ? B_OCTDN : B_OCTUP), far = (uint32_t)(app.octave < 0 ? -app.octave : app.octave);
+        if (far == 1u)
+            mid_b |= bit;
+        else if (far == 2u || (hal_ms() / 200u) & 1u)
+            b |= bit;
+    }
+    if (app_unsaved())                    /* SAVE breathes while there is something it would keep */
+        breath_b |= 1u << B_SAVE;
     if (play.mode == PM_ARP) b |= 1u << B_ARP;
     if (play.mode == PM_SEQ) b |= 1u << B_SEQ;
-    if (play.playing || (play.mode == PM_ARP && play.nkeys && !play.arp_stop)) {   /* PLAY: on the beat, a short flash, while it runs */
+    /* PLAY / STOP has two lights, a red and a green one. Green: it runs; dark for a blink before every beat, so
+     * it comes on with the beat. Both together (amber) at the start of a bar: the loop's "one", found without
+     * the screen. Red: it stands still and holds something to play: a loop recorded, or the arpeggiator stopped
+     * with its notes. Green breathing: REC is waiting for the first key. Dark: nothing there */
+    if (play.mode == PM_SEQ && play.playing) {
+        uint32_t at = play.lpos % SEQ_BEAT;
+        if (at < SEQ_BEAT / 100u * 85u) b |= 1u << LED_PLAY_GREEN;
+        if (play.lpos / SEQ_BEAT % 4u == 0u && at < SEQ_BEAT / 4u) b |= 1u << B_PLAY;
+    } else if (play.mode == PM_ARP && play.nkeys && !play.arp_stop) {
         uint32_t beat = (hal_ms() % 60000u) * play.tempo % 60000u;
-        if (beat < 12000u) b |= 1u << B_PLAY;
+        if (beat < 50000u) b |= 1u << LED_PLAY_GREEN;
+    } else if (play.mode == PM_SEQ && app.rec == 1u) {
+        b |= 1u << LED_PLAY_BREATH;
+    } else if ((play.mode == PM_ARP && play.arp_stop && play.nkeys) || (play.mode == PM_SEQ && seq_holds())) {
+        b |= 1u << B_PLAY;
     }
-    if (app.rec) b |= 1u << B_REC;
+    if (app.rec == 1u || (app.rec == 2u && (hal_ms() / 250u) & 1u)) b |= 1u << B_REC;   /* REC: lit; STEP: blinking */
     if ((app.page == PG_FX && fx.on[app.fx_sel]) || (app.page == PG_ARP && play.hold == 1u) ||   /* (HOLD: the keys are its; LOOP: yours again, dark) */
         ((app.page == PG_EDIT || app.page == PG_ENV) && !((app.op_off >> app.op) & 1u)))
         b |= 1u << B_SEL;
-    for (i = 0; i < play.nsound[play.mode == PM_SEQ ? play.pattern % SEQ_TRACKS : 0u] && i < 4u; i++) {   /* (the picked track's notes; the arpeggiator's) */
-        int32_t key = (int32_t)play.sounding[play.mode == PM_SEQ ? play.pattern % SEQ_TRACKS : 0u][i] - play.shift - KEY_LOWEST;
-        while (key >= NKEYS)
-            key -= 12;
-        while (key < 0)
-            key += 12;
-        k |= 1u << key;
-    }
-    if (app.page == PG_SEQ && !play.playing) {   /* SEQ, stopped: the notes of the cursor's step, on their keys */
-        const seq_step_t *st = seq_step(play.pattern, app.cursor);
-        for (i = 0; i < st->n && i < 4u && !step_off(st); i++) {
-            int32_t key = (int32_t)st->note[i] - KEY_LOWEST;   /* (as recorded: the octave it was played in) */
-            while (key >= NKEYS)
-                key -= 12;
-            while (key < 0)
-                key += 12;
-            k |= 1u << key;
+    /* the keys: lit, the picked track's notes (the arpeggiator's); at the mid level, the other tracks' */
+    for (t = 0; t < (play.mode == PM_SEQ ? SEQ_TRACKS : 1u); t++)
+        for (i = 0; i < play.nsound[t] && i < 4u; i++) {
+            uint32_t bit = key_light((int32_t)play.sounding[t][i] - play.shift);
+            if (play.mode != PM_SEQ || t == play.pattern % SEQ_TRACKS)
+                k |= bit;
+            else
+                mid_k |= bit;
         }
+    if (app.page == PG_SEQ && !play.playing) {   /* SEQ, stopped: lit, the notes of the cursor's step on their keys (as
+                                                  * recorded: the octave they were played in); at the mid level, every
+                                                  * note the picked track has */
+        static uint32_t at, all;
+        const seq_step_t *st = seq_step(play.pattern, app.cursor);
+        for (i = 0; i < st->n && i < 4u && !step_off(st); i++)
+            k |= key_light(st->note[i]);
+        if (!at || hal_ms() - at > 200u) {
+            at = hal_ms() | 1u;
+            all = 0;
+            for (t = 0; t < play.pat[play.pattern % SEQ_TRACKS].len; t++) {
+                st = seq_step(play.pattern, t);
+                for (i = 0; i < st->n && i < 4u && !step_off(st); i++)
+                    all |= key_light(st->note[i]);
+            }
+        }
+        mid_k |= all;
     }
     hal_leds(b, k);
+    hal_leds_more(mid_b, mid_k & ~k, glow_b, 0, breath_b & ~b);
 }
 
 /* the processor running short (the audio above 85 % of its time): a note fewer may sound, and one more a

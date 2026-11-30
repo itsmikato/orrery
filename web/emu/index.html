@@ -48,9 +48,16 @@ a { color: inherit; }
 .b.lit text { fill: var(--lit); filter: drop-shadow(0 0 4px rgba(255, 244, 214, .75)); }
 .b.rec.lit text { fill: #ff453a; filter: drop-shadow(0 0 4px rgba(255, 69, 58, .75)); }
 .b.green text { fill: var(--green); filter: drop-shadow(0 0 4px rgba(95, 224, 138, .75)); }
+.b.red text { fill: #ff453a; filter: drop-shadow(0 0 4px rgba(255, 69, 58, .75)); }
+.b.amber text { fill: #ffb340; filter: drop-shadow(0 0 4px rgba(255, 179, 64, .75)); }
 .face.key { fill: #0c0c0d; stroke: var(--edge); stroke-width: 1.5; }
 .slit { fill: #3a3a3c; transition: fill .05s; }
 .lit .slit { fill: #ececee; filter: drop-shadow(0 0 3px rgba(255, 255, 255, .6)); }
+.mid .slit { fill: #8e8e92; }
+.glow .slit { fill: #57575b; }
+.b.mid text { fill: #b9b29c; }
+.b.glow text { fill: #8a8578; }
+.b.rec.mid text, .b.rec.glow text { fill: #a8443d; }
 .held .face { stroke: var(--lit); stroke-width: 3; }
 .latched .face { stroke: #79b8ff; stroke-width: 3; }
 .start { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px;
@@ -446,13 +453,24 @@ function drawScreen(fb) {
   }
   ctx.putImageData(img, 0, 0);
 }
-function drawLights([litB, litK]) {
+function drawLights([litB, litK, midB = 0, midK = 0, glowB = 0, glowK = 0]) {
   for (const b of buttons) {
     const bit = 1 << b.bit, green = b.bit === B.PLAY && (litB & (1 << PLAY_GREEN));
-    b.g.classList.toggle("lit", !!(litB & bit) && !green);
-    b.g.classList.toggle("green", !!green);
+    const red = b.bit === B.PLAY && !!(litB & bit);   // (PLAY has two lights: its own is red, the second green; both: amber)
+    b.g.classList.toggle("lit", !!(litB & bit) && b.bit !== B.PLAY);
+    b.g.classList.toggle("green", !!green && !red);
+    b.g.classList.toggle("red", red && !green);
+    b.g.classList.toggle("amber", red && !!green);
+    const lit = !!(litB & bit) || !!green;            // the levels under lit: mid (an eighth), glow (a thirtieth)
+    b.g.classList.toggle("mid", !lit && !!(midB & bit));
+    b.g.classList.toggle("glow", !lit && !(midB & bit) && !!(glowB & bit));
   }
-  keys.forEach((k, i) => k.g.classList.toggle("lit", !!(litK & (1 << i))));
+  keys.forEach((k, i) => {
+    const bit = 1 << i, lit = !!(litK & bit);
+    k.g.classList.toggle("lit", lit);
+    k.g.classList.toggle("mid", !lit && !!(midK & bit));
+    k.g.classList.toggle("glow", !lit && !(midK & bit) && !!(glowK & bit));
+  });
 }
 
 // ------------------------------------------------------------------ the flash, kept in this browser
