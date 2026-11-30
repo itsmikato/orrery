@@ -5,7 +5,7 @@ import fs from "node:fs";
 import zlib from "node:zlib";
 const out = process.argv[2] ?? "build/shots";
 fs.mkdirSync(out, { recursive: true });
-const { instance } = await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url)), {});
+const { instance } = await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {});
 const ex = instance.exports;
 ex._initialize?.();
 ex.web_boot();

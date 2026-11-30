@@ -2,7 +2,7 @@
 /* The firmware as one translation unit, in dependency order. The backend (web/hal_web.c, fm1/hal_fm1.c)
  * includes this file after defining the hal_* functions' bodies it owns. */
 #include <stdint.h>
-#ifdef ORBIT_FREESTANDING                 /* the device: no C library; memcpy, memset come with the hardware layer */
+#ifdef ORRERY_FREESTANDING                 /* the device: no C library; memcpy, memset come with the hardware layer */
 static unsigned strlen(const char *s) { unsigned n = 0; while (s[n]) n++; return n; }
 static char *strcpy(char *d, const char *s) { char *r = d; do *d++ = *s; while (*s++); return r; }
 static char *strcat(char *d, const char *s) { strcpy(d + strlen(d), s); return d; }

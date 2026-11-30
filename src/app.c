@@ -2395,7 +2395,7 @@ static void draw_fx(void)
  * under them a letter at a time, then the version. t: 0 .. 1000 through it */
 static void draw_splash(uint32_t t)
 {
-    static const char name[] = "orrery", ver[] = "v" ORBIT_VERSION;
+    static const char name[] = "orrery", ver[] = "v" ORRERY_VERSION;
     static const uint8_t RAD[4] = {17, 27, 37, 48}, SIZE[4] = {2, 3, 3, 4};
     static const uint16_t WIND[4] = {2600, 1700, 1100, 650}, END[4] = {135, 690, 400, 870};   /* thousandths of a turn */
     uint32_t e = 1000u - t, e3 = e * e / 1000u * e / 1000u, i, fade;  /* the bodies: fast, then settling (cubic) */

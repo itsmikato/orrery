@@ -1,7 +1,7 @@
 # orrery
 
 (Called orbit while it was made; renamed for its first release, as another FM-1 firmware has that name.
-Its files and its messages keep the old letters here and there.)
+The messages a computer sends it still begin with `orb`, and a backup from then is still taken.)
 
 A small custom firmware for the M-VAVE FM-1: one six-operator FM sound, a page a button, four values in the
 colours of KNOB 1..4 over one picture. Unofficial; not affiliated with M-VAVE or Teenage Engineering.

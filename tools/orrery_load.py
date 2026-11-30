@@ -264,7 +264,7 @@ def main():
                 sounds.append({"place": p, "name": name_of(got[0]), "voice": got[0], "settings": got[1]})
             print(f"\rreading {p}/{LAST}", end="", flush=True)
         print()
-        out = {"orbit_backup": 1, "made": time.strftime("%Y-%m-%d %H:%M"), "sounds": sounds}
+        out = {"orrery_backup": 1, "made": time.strftime("%Y-%m-%d %H:%M"), "sounds": sounds}
         settings = link.read_seq(0x7F)
         if settings:
             pats = [link.read_seq(i) for i in range(4)]             # (the four tracks' patterns)
@@ -284,7 +284,7 @@ def main():
         return
     if a.restore:
         b = json.load(open(a.restore))
-        if b.get("orbit_backup") != 1:
+        if b.get("orrery_backup", b.get("orbit_backup")) != 1:   # (orbit: its name while it was made)
             raise SystemExit(f"{a.restore}: not a backup this command wrote")
         sounds = [s for s in b["sounds"] if FIRST <= s["place"] <= LAST and len(s["voice"]) == 128 and len(s["settings"]) == 22]
         link, done = Link(a.port), 0

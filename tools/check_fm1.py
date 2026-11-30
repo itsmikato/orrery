@@ -17,9 +17,9 @@ NEAR = 24
 # the FM core (third_party/felucca fm6_core.c) is compiled here as Felucca compiles and ships it: reported, not failed
 KNOWN = ("fm6_",)
 out = sys.argv[1]
-dis = open(f"{out}/orbit.dis").read()
-syms = open(f"{out}/orbit.sym").read()
-img = open(f"{out}/orbit.bin", "rb").read()
+dis = open(f"{out}/orrery.dis").read()
+syms = open(f"{out}/orrery.sym").read()
+img = open(f"{out}/orrery.bin", "rb").read()
 fails = []
 if img[:4].hex() != "04818000":
     fails.append(f"image starts with {img[:4].hex()}, not the entry stub")

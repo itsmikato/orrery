@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// orbit in an AudioWorklet: orbit.wasm is the whole firmware against a simulated FM-1 (web/hal_web.c). Each render
+// orrery in an AudioWorklet: orrery.wasm is the whole firmware against a simulated FM-1 (web/hal_web.c). Each render
 // quantum asks it for 128 frames, which runs the device's clock forward; between quanta the page's input goes in
 // and, about 30 times a second (4 when the page is hidden), the screen, the lights and any changed flash go out.
 // From Felucca's web/emu/worklet.js (hugelton/Felucca, GPL-3.0, Copyright (C) 2026 Leo Kuroshita (@kurogedelic),
@@ -43,7 +43,7 @@ export const HOLD_MS = 24;
 const BK_HEAD = [0x7D, 0x6F, 0x72, 0x62];
 const bkCheck = (v) => (-v.reduce((a, b) => a + b, 0)) & 127;
 export async function restoreBackup(b, ask, progress = () => {}) {
-  if (!b || b.orbit_backup !== 1 || !Array.isArray(b.sounds)) throw new Error("not a backup orrery_load.py wrote");
+  if (!b || (b.orrery_backup ?? b.orbit_backup) !== 1 || !Array.isArray(b.sounds)) throw new Error("not a backup orrery_load.py wrote");
   const answer = async (body) => {              // -> [ok, n, a, b] of the firmware's "7F cmd ok nh nl ah al bh bl"
     const r = await ask([...BK_HEAD, ...body]);
     if (!r || r.length < 13 || r[4] !== 0x7F || r[5] !== body[0]) throw new Error("the instrument does not answer");
@@ -93,7 +93,7 @@ export function midiKnob(last, cc, value, mode = "abs") {
 
 if (typeof registerProcessor === "function") {
   const clock = globalThis.performance ? () => globalThis.performance.now() : () => Date.now();
-  class Orbit extends AudioWorkletProcessor {
+  class Orrery extends AudioWorkletProcessor {
     constructor() {
       super();
       this.ex = null;
@@ -203,5 +203,5 @@ if (typeof registerProcessor === "function") {
       return true;
     }
   }
-  registerProcessor("orbit", Orbit);
+  registerProcessor("orrery", Orrery);
 }

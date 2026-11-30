@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-const { instance } = await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url)), {});
+const { instance } = await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {});
 const ex = instance.exports;
 ex._initialize?.();
 ex.web_boot();
@@ -27,7 +27,7 @@ assert.equal(peak(50), 0, "silent before any key");
   assert.notEqual(a, b, "the start-up screen moves");
   peak(700); const home1 = scr(); peak(60);
   assert.equal(scr(), home1, "after it: the HOME page, still");
-  const three = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url)), {})).instance.exports;
+  const three = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {})).instance.exports;
   three._initialize?.(); three.web_boot(); three.web_test_still(1);
   for (let k = 0; k < 60; k++) three.web_render(128);
   three.web_keys(1); for (let k = 0; k < 30; k++) three.web_render(128); three.web_keys(0);
@@ -494,7 +494,7 @@ B.SAVE = 7;
   const left = calm();
 
   const flash = new Uint8Array(ex.memory.buffer, ex.web_nor(), ex.web_nor_size()).slice();
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const fresh = async () => { const e = (await WebAssembly.instantiate(wasm, {})).instance.exports; e._initialize?.(); return e; };
   const pic = e => crypto.createHash("sha1").update(new Uint8Array(e.memory.buffer, e.web_screen(), 240 * 240 * 2)).digest("hex");
   const two = await fresh();
@@ -538,7 +538,7 @@ B.SAVE = 7;
 // sounds from a computer (tools/orrery_load.py): heard without storing; a load into your places only when
 // every voice arrived and there is room; the factory's places never; wild values do no harm
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
   e._initialize?.(); e.web_boot(); e.web_test_still(1);
   const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
@@ -814,7 +814,7 @@ B.SAVE = 7;
 }
 // program change over MIDI picks a sound; bank select (CC 0 or CC 32) reaches the places 129..256
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
   e._initialize?.(); e.web_boot(); e.web_test_still(1);
   const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
@@ -863,7 +863,7 @@ B.SAVE = 7;
 }
 // parts: a track's notes sound with the track's own patch and play on when the keys' sound is changed
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
   e._initialize?.(); e.web_boot(); e.web_test_still(1);
   const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
@@ -920,7 +920,7 @@ B.SAVE = 7;
 }
 // the sequencer's four tracks: the picked one is the instrument in the hands, a track left keeps its sound
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
   e._initialize?.(); e.web_boot(); e.web_test_still(1);
   const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
@@ -998,7 +998,7 @@ B.SAVE = 7;
 }
 // the tracks' sounds are stored: back after a restart; a store from before them has none; in a backup and out of one
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const boot = async (nor) => {
     const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
     e._initialize?.();
@@ -1075,7 +1075,7 @@ B.SAVE = 7;
 }
 // SAVE on the SEQ page: the tracks are stored, no sound goes to a place and nothing is asked
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const boot = async (nor) => {
     const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
     e._initialize?.();
@@ -1108,7 +1108,7 @@ B.SAVE = 7;
 }
 // SAVE on the SEQ page keeps the sound in the hands as it is, edits and effects too: back after a restart
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const boot = async (nor) => {
     const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
     e._initialize?.();
@@ -1138,7 +1138,7 @@ B.SAVE = 7;
 }
 // a track up to 64 steps long: recorded past the sixteenth, played, stored, in the messages; the keys show a step's notes
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const boot = async (nor) => {
     const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
     e._initialize?.();
@@ -1219,7 +1219,7 @@ B.SAVE = 7;
 }
 // effects a part: a track's own distortion, filter and phaser are its alone; chorus, delay and reverb are shared, a part's share its own
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
   e._initialize?.(); e.web_boot(); e.web_test_still(1);
   const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
@@ -1252,7 +1252,7 @@ B.SAVE = 7;
 }
 // a rate a track: they keep one beat, so three steps of one take the time of four of another
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const boot = async (nor) => {
     const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
     e._initialize?.();
@@ -1300,7 +1300,7 @@ B.SAVE = 7;
 // a new instrument's first save, whatever it is, puts the whole store into the flash: nothing is left as the
 // erased flash is, to come back as sounds (it did: SAVE on SEQ wrote two pieces and the rest read back as 0xFF)
 {
-  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
   const boot = async (nor) => {
     const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
     e._initialize?.();

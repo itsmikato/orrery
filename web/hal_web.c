@@ -60,7 +60,7 @@ static void hal_present(const uint16_t *f)
     web_draws++;
 }
 
-#include "../src/orbit.c"
+#include "../src/orrery.c"
 
 #define RING 4096u
 static float ring[RING * 2];

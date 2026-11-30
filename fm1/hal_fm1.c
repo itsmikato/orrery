@@ -12,7 +12,7 @@
  *   safety   two boots in a row that do not live 2 s end in UBOOT; OCT- and OCT+ held 5 s: UBOOT; the
  *            installer's update over USB-MIDI (ota.c) replaces the firmware like any other */
 #include <stdint.h>
-#define ORBIT_FREESTANDING 1
+#define ORRERY_FREESTANDING 1
 #define FELUCCA_CDC 0
 #define FELUCCA_UAC 0
 #define FELUCCA_OTA 1                     /* the update entry */
@@ -357,7 +357,7 @@ static void to_uboot(void)                /* the chip's own update mode: the way
     fm1_enter_uboot();
 }
 
-#include "../src/orbit.c"
+#include "../src/orrery.c"
 
 /* notes, program change and bank select from a computer or a keyboard over USB-MIDI */
 static void midi_poll(void)

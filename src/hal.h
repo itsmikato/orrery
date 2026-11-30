@@ -5,7 +5,7 @@
 #define HAL_H
 #include <stdint.h>
 
-#define ORBIT_VERSION "1.0"               /* shown under the name at start-up */
+#define ORRERY_VERSION "1.0"               /* shown under the name at start-up */
 #define SCR_W 240
 #define SCR_H 240
 #define AUDIO_FS 44100
