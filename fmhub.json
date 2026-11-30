@@ -1,0 +1,11 @@
+{
+  "what": "One six-operator FM sound you can read at a glance: a button is a page, four knob values in blue, green, white and orange over one picture. Operators drawn as bodies circling each other, a four-track looper with a sound and effects per track, 256 places for sounds, DX7 import.",
+  "author": "Mikato",
+  "kinds": [
+    "synth"
+  ],
+  "play": "https://itsmikato.github.io/orbit/index.html",
+  "image": "docs/card.png",
+  "color": "#4C9BFF",
+  "sounds": "licensed: M-VAVE's FM-1 V15 factory bank as published in m-vave/fm1_open, Apache-2.0"
+}

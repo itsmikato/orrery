@@ -1,0 +1,1341 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// A smoke test of the browser build:  node tests/smoke.mjs  (after ./build_web.sh)
+// Boots the firmware, checks silence, holds a chord on every 16th factory voice and checks that sound
+// comes out below full scale, then that the screen was drawn.
+import fs from "node:fs";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+const { instance } = await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url)), {});
+const ex = instance.exports;
+ex._initialize?.();
+ex.web_boot();
+ex.web_test_still(1);                            // (the moon and the idle drift would make every screen differ)
+const peak = (blocks) => {
+  let p = 0;
+  for (let b = 0; b < blocks; b++) {
+    ex.web_render(128);
+    const l = new Float32Array(ex.memory.buffer, ex.web_out_l(), 128);
+    for (const x of l) p = Math.max(p, Math.abs(x));
+  }
+  return p;
+};
+assert.equal(peak(50), 0, "silent before any key");
+{ // the start-up screen: there at power-on, changing, gone after its time; a key ends it at once
+  const scr = () => crypto.createHash("sha1").update(new Uint8Array(ex.memory.buffer, ex.web_screen(), 240 * 240 * 2)).digest("hex");
+  const a = scr(); const led0 = ex.web_lit_keys(); peak(100); const b = scr();
+  assert.ok(ex.web_lit_keys() !== led0, "a light runs up the keys meanwhile");
+  assert.notEqual(a, b, "the start-up screen moves");
+  peak(700); const home1 = scr(); peak(60);
+  assert.equal(scr(), home1, "after it: the HOME page, still");
+  const three = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url)), {})).instance.exports;
+  three._initialize?.(); three.web_boot(); three.web_test_still(1);
+  for (let k = 0; k < 60; k++) three.web_render(128);
+  three.web_keys(1); for (let k = 0; k < 30; k++) three.web_render(128); three.web_keys(0);
+  for (let k = 0; k < 900; k++) three.web_render(128);
+  const h3 = crypto.createHash("sha1").update(new Uint8Array(three.memory.buffer, three.web_screen(), 240 * 240 * 2)).digest("hex");
+  assert.equal(h3, home1, "a key during it: straight to HOME");
+}
+// the envelope dot (ENV's picture): one note, the selected operator: attack, then decay, then after the
+// key is let go the release, each run from its start towards its end, and nothing once the note is over
+{
+  const trace = [];
+  const step = (n) => { for (let k = 0; k < n; k++) { ex.web_render(128); const v = ex.web_test_env(); trace.push([v >> 8, v & 255]); } };
+  peak(700);
+  assert.equal(ex.web_test_env() >> 8, 4, "no note: no dot");
+  ex.web_keys(1); step(120); ex.web_keys(0); step(1500);
+  const stages = trace.map((t) => t[0]).filter((s, i, a) => i === 0 || s !== a[i - 1]);
+  console.log("envelope stages:", stages.join(" > "));
+  while (stages[0] === 4) stages.shift();          // (the panel is read every 15 ms: a few blocks before the note)
+  assert.ok(stages[0] <= 1, "it starts in the attack (or, a fast attack over within a block, the decay)");
+  assert.equal(stages.at(-1), 4, "it ends with no dot");
+  assert.ok(stages.includes(3), "the release is shown");
+  for (const st of [0, 1, 3]) {
+    const pr = trace.filter((t) => t[0] === st).map((t) => t[1]);
+    for (let i = 1; i < pr.length; i++) assert.ok(pr[i] >= pr[i - 1], `stage ${st}: the dot only moves forward`);
+    if (st === 3) assert.ok(pr.at(-1) - pr[0] > 100, `the release runs along its segment (${pr[0]} .. ${pr.at(-1)})`);
+  }
+}
+let worst = 0;
+for (let v = 0; v < 128; v += 16) {
+  ex.web_keys(0b10010001);                       // three keys
+  const loud = peak(200);                        // ~0.6 s held
+  ex.web_keys(0);
+  peak(700);                                     // let it ring out
+  console.log(`voice ${String(v + 1).padStart(3)}: peak ${loud.toFixed(3)}`);
+  assert.ok(loud > 0.01, `voice ${v + 1} makes sound`);
+  worst = Math.max(worst, loud);
+  for (let k = 0; k < 16; k++) { ex.web_enc(2, 1); peak(8); }   // PRESETS: a voice a tick
+}
+assert.ok(worst < 0.98, "no clipping on three notes");
+assert.ok(ex.web_screen_draws() > 10, "the screen is drawn");
+const fb = new Uint16Array(ex.memory.buffer, ex.web_screen(), 240 * 240);
+assert.ok(fb.some((p) => p !== 0), "the frame is not black");
+// ALGORITHM and KNOB 1 change the picture
+const shot = () => { peak(30); return crypto.createHash("sha1").update(new Uint8Array(ex.memory.buffer, ex.web_screen(), 240 * 240 * 2)).digest("hex"); };
+const before = shot();
+ex.web_enc(1, 1); shot(); ex.web_enc(1, 1);     // (two steps: PIANO 1's algorithm 5 and the next are wired alike)
+const alg = shot();
+assert.notEqual(alg, before, "ALGORITHM redraws the operators");
+ex.web_enc(3, 5);
+assert.notEqual(shot(), alg, "KNOB 1 changes TONE");
+// twelve notes at once: all of them sound, and the output bends over instead of breaking up
+{
+  for (let k = 0; k < 200 && peak(50) > 0; k++);
+  const sum = (mask) => { ex.web_keys(mask); let e = 0, p = 0; for (let b = 0; b < 120; b++) { ex.web_render(128); for (const x of new Float32Array(ex.memory.buffer, ex.web_out_l(), 128)) { e += x * x; p = Math.max(p, Math.abs(x)); } } ex.web_keys(0); peak(1500); return { e, p }; };
+  const six = sum(0b101010101010), twelve = sum(0b111111111111);
+  console.log(`six notes: peak ${six.p.toFixed(2)}; twelve: peak ${twelve.p.toFixed(2)}, ${(twelve.e / six.e).toFixed(2)}x the energy`);
+  assert.ok(twelve.e > six.e * 1.3, "twelve keys sound fuller than six (more than six notes play)");
+  assert.ok(twelve.p < 0.999, "and stay under full scale");
+}
+// ALGORITHM goes round: 32 steps either way come back to the same algorithm
+{
+  for (let k = 0; k < 200 && peak(50) > 0; k++);   // (the last voice played is still ringing: the ring would move)
+  peak(260); const start = shot();
+  for (let k = 0; k < 32; k++) { ex.web_enc(1, -1); peak(8); }
+  peak(400); assert.equal(shot(), start, "32 steps down: round to where it was");
+  for (let k = 0; k < 32; k++) { ex.web_enc(1, 1); peak(8); }
+  peak(400); assert.equal(shot(), start, "32 steps up: round again");
+}
+// pages: EDIT and ENV open on their buttons and show something else
+const B = { ENV: 2, EDIT: 4, HOME: 6 }, EN = { SELECT: 0, K1: 3, K3: 5 };
+const tap = (b) => { ex.web_buttons(1 << b); peak(10); ex.web_buttons(0); return shot(); };
+const calm = () => { peak(260); return shot(); };   // (a knob just turned stands out for 0.7 s: let that pass)
+const hold = (b, ms) => { ex.web_buttons(1 << b); peak(Math.ceil(ms * 44.1 / 128)); ex.web_buttons(0); peak(10); };
+const home = tap(B.HOME);
+const edit = tap(B.EDIT);
+assert.notEqual(edit, home, "EDIT is another page");
+const env = tap(B.ENV);
+assert.notEqual(env, edit, "ENV is another page");
+ex.web_enc(EN.K1, 30);
+const up = shot();
+ex.web_enc(EN.K1, -60);
+assert.ok(up !== env || shot() !== env, "ENV: KNOB 1 moves the attack");
+tap(B.HOME);
+// EDIT: SELECT picks the operator, KNOB 3 its level: all six at 0 is silence
+tap(B.EDIT);
+ex.web_enc(EN.SELECT, -1); for (let k = 0; k < 6; k++) { shot(); ex.web_enc(EN.SELECT, -1); }
+for (let op = 0; op < 6; op++) {
+  ex.web_enc(EN.K3, -99); shot();
+  ex.web_enc(EN.SELECT, 1); shot();
+}
+peak(700);
+ex.web_keys(0b10010001);
+const muted = peak(200);
+ex.web_keys(0);
+assert.ok(muted < 0.01, `every operator's LEVEL at 0: next to silence (${muted.toFixed(4)})`);   // (level 0 is not minus infinity in this engine)
+// LFO and GLO: their pages, and what GLO does to the pitch. The pitch is measured by counting the upward
+// zero crossings of one held note over a second, on a fresh sound.
+B.LFO = 3; B.GLO = 5; EN.K4 = 6; EN.PRESET = 2;
+ex.web_enc(EN.PRESET, 1); shot();                 // a fresh sound: every operator back at its level
+const lfo = tap(B.LFO);
+ex.web_enc(EN.K3, 40);
+assert.notEqual(shot(), lfo, "LFO: KNOB 3 shows the pitch depth");
+const crossings = (key, blocks) => {
+  let n = 0, last = 0;
+  ex.web_keys(1 << key);
+  for (let b = 0; b < blocks; b++) {
+    ex.web_render(128);
+    for (const x of new Float32Array(ex.memory.buffer, ex.web_out_l(), 128)) { if (last <= 0 && x > 0) n++; last = x; }
+  }
+  ex.web_keys(0); peak(700);
+  return n;
+};
+ex.web_enc(EN.K3, -99); shot();                   // no vibrato while measuring
+// a plain sine to measure: algorithm 32 (six carriers), operator 1 alone, ratio 1, no detune
+for (let k = 0; k < 32; k++) { ex.web_enc(1, 1); peak(8); }
+tap(B.EDIT);
+for (let k = 0; k < 6; k++) { ex.web_enc(EN.SELECT, -1); peak(8); }
+EN.K2 = 4;
+ex.web_enc(EN.K1, -40); shot(); ex.web_enc(EN.K1, 1); ex.web_enc(EN.K2, -99); ex.web_enc(EN.K3, 99); ex.web_enc(EN.K4, -20); shot();
+ex.web_enc(EN.K4, 7); shot();
+for (let op = 1; op < 6; op++) { ex.web_enc(EN.SELECT, 1); shot(); ex.web_enc(EN.K3, -99); shot(); }
+tap(B.GLO);
+const mid = crossings(0, 345);
+ex.web_enc(EN.K4, 12); shot();
+const upper = crossings(0, 345);
+ex.web_enc(EN.K4, -24); shot();
+const lower = crossings(0, 345);
+console.log(`transpose: ${lower} / ${mid} / ${upper} crossings a second`);
+assert.ok(Math.abs(mid - 174.6) < 2, "the lowest key is F3");
+assert.ok(Math.abs(upper / mid - 2) < 0.03 && Math.abs(mid / lower - 2) < 0.03, "TRANSP: an octave up and down");
+ex.web_enc(EN.K4, 12); shot();
+// GLIDE (KNOB 3): a note an octave above the last one starts low and arrives: fewer crossings than without
+const high = crossings(12, 100);
+ex.web_enc(EN.K3, 99); shot();
+crossings(0, 60);
+const gliding = crossings(12, 100);
+console.log(`glide: ${gliding} crossings while arriving, ${high} without`);
+assert.ok(gliding < high * 0.95, "GLIDE: the next note slides up to its pitch");
+ex.web_enc(EN.K3, -99); shot();
+
+// SEL on EDIT: an operator off; all six off is silence, exactly
+B.SEL = 1; B.ARP = 8; B.SEQ = 9; B.PLAY = 10; B.REC = 11;
+tap(B.EDIT);
+for (let k = 0; k < 6; k++) { ex.web_enc(EN.SELECT, -1); peak(8); }
+ex.web_enc(EN.K3, 99); shot();                    // (the measured sine: operator 1 back up)
+ex.web_keys(1); const one = peak(100); ex.web_keys(0); peak(400);
+assert.ok(one > 0.02, "one operator sounds");
+tap(B.SEL);
+ex.web_keys(1); const off = peak(100); ex.web_keys(0); peak(100);
+assert.equal(off, 0, "SEL: the operator off is silence");
+tap(B.SEL);
+ex.web_keys(1); assert.ok(peak(100) > 0.02, "SEL again: back on"); ex.web_keys(0); peak(400);
+
+// ARP: on with its button; three keys make a run of single notes; LATCH keeps it going; off with the button
+const st = () => { const v = ex.web_test_play(); return { mode: v & 3, playing: (v >> 2) & 1, now: (v >> 4) & 255, keys: (v >> 12) & 255, rec: (v >> 20) & 1, hold: (v >> 21) & 3, cursor: v >> 24 }; };
+tap(B.ARP);
+assert.equal(st().mode, 1, "ARP: the arpeggiator is on");
+assert.equal(peak(100), 0, "no key: nothing plays");
+ex.web_keys(0b10010001);
+const places = new Set();
+let arpPeak = 0;
+for (let k = 0; k < 120; k++) { arpPeak = Math.max(arpPeak, peak(4)); places.add(st().now); }
+assert.equal(st().keys, 3, "three keys held");
+{ // the key of the note it plays is lit: over a while, each of the three keys and no other
+  const lit = new Set();
+  ex.web_keys(0); ex.web_keys(0b10010001);
+  for (let k = 0; k < 300; k++) { peak(2); const m = ex.web_lit_keys(); for (let b = 0; b < 27; b++) if (m >> b & 1) lit.add(b); }
+  assert.deepEqual([...lit].sort((a, b) => a - b), [0, 4, 7], "the arpeggiator lights the key of each note it plays");
+}
+assert.ok(arpPeak > 0.02 && places.size === 3, `it steps through the three notes (${[...places]})`);
+ex.web_keys(0); peak(700);
+assert.equal(peak(50), 0, "keys up: it stops");
+// HOLD (SEL): the keys collect notes one at a time, in the order pressed; a key again takes its note out;
+// SEL again clears them
+tap(B.SEL);
+assert.equal(st().hold, 1, "SEL: HOLD on");
+peak(10); assert.equal(ex.web_lit_buttons() >> B.SEL & 1, 1, "HOLD: the SEL light is on");
+for (const key of [7, 0, 4]) { ex.web_keys(1 << key); peak(20); ex.web_keys(0); peak(20); }
+assert.equal(st().keys, 3, "three keys pressed one after the other: three notes collected");
+const order = [];
+for (let k = 0; k < 400; k++) { peak(2); const n = st().now; if (order.at(-1) !== n) order.push(n); }
+assert.deepEqual(order.slice(1, 7).join(""), order.slice(4, 10).join(""), "it goes round them");
+assert.ok(peak(200) > 0.02, "and plays on with the keys up");
+// PLAY / STOP stops the arpeggiator with its notes kept, and starts it again
+tap(B.PLAY); peak(700);
+assert.ok(peak(100) === 0 && st().keys === 3, "PLAY / STOP: the arpeggiator stops, its notes stay");
+tap(B.PLAY);
+assert.ok(peak(200) > 0.02, "PLAY / STOP again: it runs again");
+ex.web_keys(1 << 0); peak(20); ex.web_keys(0); peak(20);
+assert.equal(st().keys, 2, "a collected key pressed again: its note is out");
+// SEL again: LOOP: the notes go on round, and the keys play over them without joining them
+tap(B.SEL);
+assert.ok(st().hold === 2 && st().keys === 2, "SEL again: LOOP, the notes stay");
+assert.equal(ex.web_lit_buttons() >> B.SEL & 1, 0, "LOOP: the SEL light is off (the keys play again)");
+{
+  const lit = new Set();
+  ex.web_keys(1 << 16);
+  for (let k = 0; k < 200; k++) { peak(2); const m = ex.web_lit_keys(); for (let b = 0; b < 27; b++) if (m >> b & 1) lit.add(b); }
+  assert.equal(st().keys, 2, "a key played over the loop does not join it");
+  assert.deepEqual([...lit].sort((a, b) => a - b), [4, 7, 16], "the loop's notes and the key played light up");
+  ex.web_keys(0);
+  assert.ok(peak(300) > 0.02, "the key up: the loop goes on");
+}
+tap(B.SEL);
+assert.equal(st().hold, 1, "SEL once more: HOLD again, to change the notes");
+tap(B.SEL);
+tap(B.HOME);
+assert.ok(st().mode === 1 && peak(200) > 0.02, "another page: it goes on running");
+tap(B.ARP);
+assert.ok(st().mode === 1 && st().keys === 2, "ARP pressed: its page, still running");
+hold(B.ARP, 900);
+assert.ok(st().mode === 0 && st().hold === 0, "ARP held: off, and nothing held");
+peak(700);
+assert.equal(peak(50), 0, "and silent");
+peak(700);
+assert.equal(peak(50), 0, "and silent");
+
+// SEQ: REC and four keys one after the other fill four steps; PLAY plays them round; PLAY stops
+tap(B.SEQ);
+assert.equal(st().mode, 2, "SEQ: the sequencer is on");
+tap(B.REC); tap(B.REC);
+for (const key of [0, 4, 7, 12]) { ex.web_keys(1 << key); peak(30); ex.web_keys(0); peak(30); }
+assert.deepEqual([0, 1, 2, 3, 4].map((i) => ex.web_test_step(i)), [1, 1, 1, 1, 0], "four steps recorded");
+assert.equal(st().cursor, 4, "the cursor moved on");
+tap(B.REC);
+peak(700);
+assert.equal(peak(50), 0, "stopped: silent");
+tap(B.PLAY);
+const steps = new Set();
+let seqPeak = 0;
+for (let k = 0; k < 800; k++) { seqPeak = Math.max(seqPeak, peak(4)); steps.add(st().now); }
+assert.ok(seqPeak > 0.02, "PLAY: it sounds");
+assert.equal(steps.size, 16, "it goes round all sixteen steps");
+{ // playing: the keys of the recorded notes light as they play (keys 0, 4, 7, 12 were recorded)
+  const lit = new Set();
+  for (let k = 0; k < 800; k++) { peak(2); const m = ex.web_lit_keys(); for (let b = 0; b < 27; b++) if (m >> b & 1) lit.add(b); }
+  assert.deepEqual([...lit].sort((a, b) => a - b), [0, 4, 7, 12], "the sequencer lights the key of each note it plays");
+}
+tap(B.PLAY);
+peak(700);
+assert.equal(peak(50), 0, "PLAY again: stopped and silent");
+tap(B.SEQ);
+assert.equal(st().mode, 2, "SEQ pressed again: still on");
+hold(B.SEQ, 900);
+assert.equal(st().mode, 0, "SEQ held: off");
+
+// FX: each effect alone, switched on with SEL, changes the sound and stays in range; DELAY and REVERB ring on
+B.FX = 0;
+ex.web_enc(EN.PRESET, 1); shot();                 // a fresh, full sound
+const energy = (blocks) => { let e = 0, p = 0; for (let b = 0; b < blocks; b++) { ex.web_render(128); for (const x of new Float32Array(ex.memory.buffer, ex.web_out_l(), 128)) { e += x * x; p = Math.max(p, Math.abs(x)); } } return { e, p }; };
+const hit = () => { ex.web_keys(0b10010001); const held = energy(120); ex.web_keys(0); peak(100); const tail = energy(150); peak(1500); return { held, tail }; };
+tap(B.FX);
+for (let k = 0; k < 6; k++) { ex.web_enc(EN.SELECT, -1); peak(8); }
+const dry = hit();
+const names = ["DIST", "FILTER", "PHASER", "CHORUS", "DELAY", "REVERB"];
+for (let f = 0; f < 6; f++) {
+  tap(B.SEL);
+  const wet = hit();
+  tap(B.SEL);
+  console.log(`${names[f].padEnd(6)} held ${(wet.held.e / dry.held.e).toFixed(2)}x  tail ${(wet.tail.e / (dry.tail.e + 1e-9)).toFixed(2)}x  peak ${wet.held.p.toFixed(2)}`);
+  assert.ok(Number.isFinite(wet.held.e) && wet.held.p < 0.99, `${names[f]}: in range`);
+  assert.ok(Math.abs(wet.held.e / dry.held.e - 1) > 0.02 || Math.abs(wet.tail.e / (dry.tail.e + 1e-9) - 1) > 0.05, `${names[f]}: it changes the sound`);
+  if (f >= 4) assert.ok(wet.tail.e > dry.tail.e * 1.5, `${names[f]}: it rings on after the keys are up`);
+  ex.web_enc(EN.SELECT, 1); peak(8);
+}
+const again = hit();
+assert.ok(Math.abs(again.held.e / dry.held.e - 1) < 0.05, "all off again: the dry sound");
+// the FX light: on while any effect is on, on every page; FX held: all effects off
+assert.equal(ex.web_lit_buttons() >> B.FX & 1, 1, "on the FX page its button is lit (the page)");
+tap(B.HOME);
+assert.equal(ex.web_lit_buttons() >> B.FX & 1, 0, "another page, no effect on: FX dark");
+tap(B.FX); tap(B.SEL); ex.web_enc(EN.SELECT, -1); peak(8); tap(B.SEL); tap(B.HOME);
+assert.equal(ex.web_lit_buttons() >> B.FX & 1, 1, "two effects on: FX lit on HOME too");
+hold(B.FX, 900);
+ex.web_keys(0b10010001); const cleared = energy(120); ex.web_keys(0); peak(1500);
+assert.ok(Math.abs(cleared.e / dry.held.e - 1) < 0.05, "FX held: every effect off, the dry sound");
+tap(B.HOME);
+assert.equal(ex.web_lit_buttons() >> B.FX & 1, 0, "and FX dark again");
+
+// OCT+ and OCT-: an octave up and down for the keys pressed after it, shown; both: the middle again
+B.OCTDN = 12; B.OCTUP = 13;
+for (let k = 0; k < 32; k++) { ex.web_enc(1, 1); peak(8); }   // the plain sine again: algorithm 32, operator 1 alone
+tap(B.EDIT);
+for (let k = 0; k < 6; k++) { ex.web_enc(EN.SELECT, -1); peak(8); }
+ex.web_enc(EN.K1, -40); shot(); ex.web_enc(EN.K1, 1); ex.web_enc(EN.K2, -99); ex.web_enc(EN.K3, 99); ex.web_enc(EN.K4, -20); shot();
+ex.web_enc(EN.K4, 7); shot();
+for (let op = 1; op < 6; op++) { ex.web_enc(EN.SELECT, 1); shot(); ex.web_enc(EN.K3, -99); shot(); }
+tap(B.HOME); peak(400);
+const o0 = crossings(0, 345), quiet = shot();
+const o1shot = tap(B.OCTUP);
+assert.notEqual(o1shot, quiet, "OCT+: the screen shows the octave");
+const o1 = crossings(0, 345);
+tap(B.OCTDN); tap(B.OCTDN);
+const om = crossings(0, 345);
+ex.web_buttons(1 << B.OCTDN | 1 << B.OCTUP); peak(10); ex.web_buttons(0); peak(400);
+const oz = crossings(0, 345);
+console.log(`octave: ${om} / ${o0} / ${o1} crossings a second, both pressed: ${oz}`);
+assert.ok(Math.abs(o1 / o0 - 2) < 0.03 && Math.abs(o0 / om - 2) < 0.03 && Math.abs(oz - o0) <= 1, "OCT+ / OCT-: an octave each; both: back");
+{ // DIST on the plain sine: it flattens the wave (peak over RMS: 1.41 for a sine, towards 1 for a square)
+  const crest = () => {
+    let p = 0, e = 0, n = 0;
+    ex.web_keys(1); peak(80);
+    for (let b = 0; b < 100; b++) { ex.web_render(128); for (const x of new Float32Array(ex.memory.buffer, ex.web_out_l(), 128)) { p = Math.max(p, Math.abs(x)); e += x * x; n++; } }
+    ex.web_keys(0); peak(700);
+    return { crest: p / Math.sqrt(e / n), peak: p };
+  };
+  const clean = crest();
+  tap(B.FX);
+  for (let k = 0; k < 6; k++) { ex.web_enc(EN.SELECT, -1); peak(8); }
+  ex.web_enc(EN.K1, 20); ex.web_enc(EN.K2, 40); shot();          // GAIN 60, TONE 100
+  tap(B.SEL);
+  const driven = crest();
+  tap(B.SEL); ex.web_enc(EN.K1, -20); ex.web_enc(EN.K2, -40); shot(); tap(B.HOME);
+  console.log(`distortion on a sine: crest ${clean.crest.toFixed(2)} -> ${driven.crest.toFixed(2)}, peak ${clean.peak.toFixed(2)} -> ${driven.peak.toFixed(2)}`);
+  assert.ok(clean.crest > 1.35 && driven.crest < 1.2, "DIST squares a sine off");
+  assert.ok(driven.peak > clean.peak && driven.peak < clean.peak * 4, "and it comes out louder than one note went in, not wildly");
+}
+{ // PHASER on the plain sine: as its notches sweep past the note, the note dips and comes back
+  const levels = (key) => {
+    const out = [];
+    ex.web_keys(1 << key); peak(80);
+    for (let w = 0; w < 80; w++) { let e = 0, n = 0; for (let b = 0; b < 17; b++) { ex.web_render(128); for (const x of new Float32Array(ex.memory.buffer, ex.web_out_l(), 128)) { e += x * x; n++; } } out.push(Math.sqrt(e / n)); }
+    ex.web_keys(0); peak(700);
+    return Math.min(...out) / Math.max(...out);
+  };
+  const steady = levels(12);
+  tap(B.FX);
+  for (let k = 0; k < 6; k++) { ex.web_enc(EN.SELECT, -1); peak(8); }
+  ex.web_enc(EN.SELECT, 1); peak(8); ex.web_enc(EN.SELECT, 1); peak(8);
+  ex.web_enc(EN.K1, 30); ex.web_enc(EN.K2, 40); ex.web_enc(EN.K3, 50); shot();   // RATE 60, DEPTH 100, MIX 100
+  tap(B.SEL);
+  const swept = levels(12);
+  tap(B.SEL); ex.web_enc(EN.K1, -30); ex.web_enc(EN.K2, -40); ex.web_enc(EN.K3, -50); shot(); tap(B.HOME);
+  console.log(`phaser on a sine: quietest / loudest moment ${steady.toFixed(2)} -> ${swept.toFixed(2)}`);
+  assert.ok(steady > 0.7 && swept < steady / 2, "PHASER: its notch passes through the note");
+  // FILTER: low pass far below the note takes it away, far above leaves it; high pass the other way round
+  const level = (key) => { ex.web_keys(1 << key); peak(80); const p = peak(60); ex.web_keys(0); peak(700); return p; };
+  const open = level(12);
+  tap(B.FX);
+  for (let k = 0; k < 6; k++) { ex.web_enc(EN.SELECT, -1); peak(8); }
+  ex.web_enc(EN.SELECT, 1); peak(8);
+  ex.web_enc(EN.K2, -70); ex.web_enc(EN.K3, -20); shot();        // low pass, CUTOFF at the bottom (100 Hz), no resonance
+  tap(B.SEL);
+  const lowShut = level(12);
+  ex.web_enc(EN.K2, 99); shot();
+  const lowOpen = level(12);
+  ex.web_enc(EN.K1, 2); shot();                                   // high pass, CUTOFF at the top
+  const highShut = level(12);
+  ex.web_enc(EN.K2, -99); shot();
+  const highOpen = level(12);
+  tap(B.SEL); ex.web_enc(EN.K1, -2); ex.web_enc(EN.K2, 70); ex.web_enc(EN.K3, 20); shot();
+  console.log(`filter on a 349 Hz sine: low pass ${(lowShut / open).toFixed(2)} shut, ${(lowOpen / open).toFixed(2)} open; high pass ${(highShut / open).toFixed(2)} shut, ${(highOpen / open).toFixed(2)} open`);
+  assert.ok(lowShut < open * 0.3 && lowOpen > open * 0.8, "FILTER low pass: shut below the note, open above it");
+  assert.ok(highShut < open * 0.3 && highOpen > open * 0.7, "FILTER high pass: the other way round");
+  assert.ok(lowOpen < open * 1.3, "and wide open it is no louder than without (it used to ring out of control up there)");
+  // CHORUS: the copy drifting against the note makes the level waver
+  ex.web_enc(EN.SELECT, 1); peak(8); ex.web_enc(EN.SELECT, 1); peak(8);
+  ex.web_enc(EN.K1, 40); ex.web_enc(EN.K2, 50); ex.web_enc(EN.K3, 50); shot();   // RATE 70, DEPTH 100, MIX 100
+  tap(B.SEL);
+  const wavering = levels(12);
+  tap(B.SEL); ex.web_enc(EN.K1, -40); ex.web_enc(EN.K2, -50); ex.web_enc(EN.K3, -50); shot(); tap(B.HOME);
+  console.log(`chorus on a sine: quietest / loudest moment ${steady.toFixed(2)} -> ${wavering.toFixed(2)}`);
+  assert.ok(wavering < steady * 0.8, "CHORUS: the note wavers");
+}
+const running = (blocks) => { let n = 0, last = 0; for (let b = 0; b < blocks; b++) { ex.web_render(128); for (const x of new Float32Array(ex.memory.buffer, ex.web_out_l(), 128)) { if (last <= 0 && x > 0) n++; last = x; } } return n; };
+// the octave moves a note that is held, without starting it again; letting go still ends it
+{
+  ex.web_keys(1); peak(100);
+  const h0 = running(345);
+  ex.web_buttons(1 << B.OCTUP | 0); peak(10); ex.web_buttons(0);
+  const h1 = running(345);
+  ex.web_buttons(1 << B.OCTDN); peak(10); ex.web_buttons(0);
+  const h2 = running(345);
+  ex.web_keys(0); peak(700);
+  console.log(`held note: ${h0} crossings, after OCT+ ${h1}, after OCT- ${h2}`);
+  assert.ok(Math.abs(h1 / h0 - 2) < 0.05 && Math.abs(h2 - h0) <= 2, "OCT+ / OCT- move the held note");
+  assert.equal(peak(50), 0, "key up: the moved note ends");
+}
+// the octave moves what is already running: the latched arpeggiator, the playing sequencer
+tap(B.ARP); tap(B.SEL);                           // HOLD, one note
+ex.web_keys(1); peak(30); ex.web_keys(0); peak(200);
+const a0 = running(690);
+tap(B.OCTUP); peak(200);
+const a1 = running(690);
+tap(B.OCTDN); hold(B.ARP, 900); peak(700);
+console.log(`arpeggiator running: ${a0} crossings, after OCT+ ${a1}`);
+assert.ok(Math.abs(a1 / a0 - 2) < 0.1, "OCT+ moves the running arpeggiator an octave up");
+tap(B.SEQ); tap(B.PLAY); peak(200);
+const s0 = running(1380);
+tap(B.OCTUP); peak(200);
+const s1 = running(1380);
+tap(B.OCTDN); tap(B.PLAY); hold(B.SEQ, 900); peak(700);
+console.log(`sequencer playing: ${s0} crossings, after OCT+ ${s1}`);
+assert.ok(s0 > 20 && Math.abs(s1 / s0 - 2) < 0.1, "OCT+ moves the playing sequencer an octave up");
+ex.web_enc(EN.PRESET, 1); shot(); ex.web_enc(EN.PRESET, -1); shot();
+
+// another sound chosen under held keys: the notes of the one before end (they are not carried into the new
+// sound's wiring, which howls); the keys sound again when pressed again
+{
+  tap(B.HOME); ex.web_keys(0); peak(1500);
+  ex.web_keys(0b10010001); const held = peak(200);
+  assert.ok(held > 0.02, "a chord held sounds");
+  ex.web_enc(EN.PRESET, 1); const during = peak(12);
+  assert.ok(during <= held * 1.2, `choosing another sound: nothing louder than the chord (${during.toFixed(3)} / ${held.toFixed(3)})`);
+  const after = peak(300);
+  assert.ok(after < 0.002, `and the old notes are out, the keys still down (${after.toFixed(4)})`);
+  ex.web_keys(0); peak(20); ex.web_keys(0b10010001);
+  assert.ok(peak(200) > 0.02, "pressed again: the new sound");
+  ex.web_keys(0); ex.web_enc(EN.PRESET, -1); peak(1500);
+}
+
+// the battery: its picture follows the level; running low is said once, large; a computer: green
+{
+  tap(B.HOME); peak(400);
+  const full = calm();
+  ex.web_test_battery(2, 0); const two = calm();
+  ex.web_test_battery(1, 0); const one = calm();
+  assert.ok(new Set([full, two, one]).size === 3, "three bars, two, one: three pictures");
+  ex.web_test_battery(0, 0); const low = shot();
+  assert.notEqual(low, one, "running low: said on the screen");
+  peak(1100); const after = shot();
+  assert.notEqual(after, low, "and gone again after a moment (the battery's picture goes on blinking)");
+  ex.web_test_battery(0, 1); assert.notEqual(calm(), full, "a computer connected: its own picture");
+  ex.web_test_battery(3, 0); assert.equal(calm(), full, "full again: as at the start");
+}
+
+// SAVE: 256 places, each a sound to change and keep. SAVE held saves the sound into the place it is in:
+// nothing is asked, no other place is made
+B.SAVE = 7;
+{
+  const slot = () => ex.web_test_slot() & 255, mine = () => ex.web_test_slot() >> 17;
+  const down = ms => { ex.web_buttons(1 << B.SAVE); peak(Math.ceil(ms * 44.1 / 128)); };
+  const up = () => { ex.web_buttons(0); peak(10); };
+  const name = i => String.fromCharCode(...Array.from({ length: 10 }, (_, k) => ex.web_test_name(i, k))).trimEnd();
+  tap(B.HOME);
+  const home = slot(), factory = calm(), called = name(home);
+  assert.ok(home < 128 && mine() === 0, "on a factory sound, none of yours");
+  ex.web_enc(EN.K1, 20); ex.web_enc(EN.K2, -7);     // TONE +20, FEED 0
+  const edited = calm();
+  assert.notEqual(edited, factory, "the edit shows");
+  ex.web_enc(EN.PRESET, 1); shot(); ex.web_enc(EN.PRESET, -1);
+  assert.equal(calm(), factory, "not saved: another sound and back, the edit is gone");
+  ex.web_enc(EN.K1, 20); ex.web_enc(EN.K2, -7); shot();
+  assert.equal(ex.web_flash_writes_count(), 0, "nothing stored yet");
+  hold(B.SAVE, 300);
+  assert.equal(ex.web_flash_writes_count(), 0, "a short press of SAVE stores nothing");
+  down(900);
+  assert.equal(ex.web_flash_writes_count(), 3, "SAVE held: stored (a new instrument's first save is all of it, then the pieces)");
+  assert.ok(slot() === home && mine() === 0, "into the place it is in: no other place is made");
+  assert.equal(ex.web_test_tone(home), 20, "the edit is in that place");
+  assert.equal(name(home), called, "under its name");
+  up();
+  assert.equal(ex.web_flash_writes_count(), 3, "letting go stores nothing more");
+  peak(400);                                        // ("SAVED" off the screen again)
+  const saved = calm();
+  ex.web_enc(EN.PRESET, 1); peak(12); ex.web_enc(EN.PRESET, -1); peak(12);
+  assert.equal(slot(), home, "another sound and back");
+  assert.equal(calm(), saved, "as saved");
+  ex.web_enc(EN.K1, -30); peak(12);                 // and again, over it
+  down(900); up();
+  assert.equal(ex.web_test_tone(home), -10, "saved again: the place holds the new edit");
+  assert.equal(ex.web_flash_writes_count(), 6, "the pieces only, now that the store is in the flash");
+  peak(400);
+  const left = calm();
+
+  const flash = new Uint8Array(ex.memory.buffer, ex.web_nor(), ex.web_nor_size()).slice();
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const fresh = async () => { const e = (await WebAssembly.instantiate(wasm, {})).instance.exports; e._initialize?.(); return e; };
+  const pic = e => crypto.createHash("sha1").update(new Uint8Array(e.memory.buffer, e.web_screen(), 240 * 240 * 2)).digest("hex");
+  const two = await fresh();
+  new Uint8Array(two.memory.buffer, two.web_nor(), two.web_nor_size()).set(flash);
+  two.web_boot(); two.web_test_still(1);
+  for (let k = 0; k < 900; k++) two.web_render(128);   // (past the start-up screen)
+  assert.equal(two.web_test_slot() & 255, home, "after a restart: where it was left");
+  assert.equal(pic(two), left, "and as it was left");
+  // SAVE held while switching on: the factory's sounds again, yours gone, and that is stored
+  const four = await fresh();
+  new Uint8Array(four.memory.buffer, four.web_nor(), four.web_nor_size()).set(flash);
+  four.web_buttons(1 << B.SAVE); four.web_boot(); four.web_test_still(1);
+  for (let k = 0; k < 620; k++) four.web_render(128);            // 1.8 s with SAVE down
+  four.web_buttons(0);
+  assert.equal(four.web_flash_writes_count(), 1, "the factory's sounds are stored");
+  assert.equal(four.web_test_slot() >> 17, 0, "none of yours");
+  for (let k = 0; k < 1200; k++) four.web_render(128);           // (the word in the footer goes)
+  const five = await fresh();
+  five.web_boot(); five.web_test_still(1);                       // an instrument that never stored anything
+  for (let k = 0; k < 1820; k++) five.web_render(128);
+  assert.equal(pic(four), pic(five), "and it shows what a new instrument shows");
+  // what the version before kept (128 places, a saved sound in the factory's place: here 3 with TONE +20 and
+  // 6 with FEED 0, left on 6): the changed sounds move to yours, the factory's are the factory's again
+  const six = await fresh();
+  new Uint8Array(six.memory.buffer, six.web_nor(), six.web_nor_size()).set(fs.readFileSync(new URL("fixtures/orb1-store.bin", import.meta.url)), 0x97000);
+  six.web_boot(); six.web_test_still(1);
+  for (let k = 0; k < 900; k++) six.web_render(128);
+  assert.equal(six.web_test_slot() >> 17, 2, "the store before: its two saved sounds are yours now");
+  assert.equal(six.web_test_slot() & 255, 129, "and it starts on the one it was left on (now 130)");
+  assert.equal(six.web_test_tone(128), 20, "129: the first, with its edit");
+  assert.equal(six.web_test_tone(2), 0, "3 is the factory's again");
+  assert.equal(six.web_flash_writes_count(), 1, "carried over once, and stored");
+  const seven = await fresh();
+  new Uint8Array(seven.memory.buffer, seven.web_nor(), seven.web_nor_size()).set(new Uint8Array(six.memory.buffer, six.web_nor(), six.web_nor_size()));
+  seven.web_boot(); seven.web_test_still(1);
+  for (let k = 0; k < 900; k++) seven.web_render(128);
+  assert.equal(seven.web_flash_writes_count(), 0, "the next start: nothing to carry over");
+  assert.equal(pic(seven), pic(six), "and the same picture");
+}
+
+// sounds from a computer (tools/orrery_load.py): heard without storing; a load into your places only when
+// every voice arrived and there is room; the factory's places never; wild values do no harm
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+  e._initialize?.(); e.web_boot(); e.web_test_still(1);
+  const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
+  run(900);
+  const slot = () => e.web_test_slot() & 255, mine = () => e.web_test_slot() >> 17;
+  const sx = bytes => { new Uint8Array(e.memory.buffer, e.web_sysex_buf(), 640).set(bytes); e.web_sysex(bytes.length); run(12); };
+  const HEAD = [0x7D, 0x6F, 0x72, 0x62];
+  const voice = (name, fill) => {
+    const v = new Array(128).fill(fill ?? 0);
+    if (fill === undefined) {
+      for (let k = 0; k < 6; k++) { v.splice(k * 17, 8, 99, 99, 99, 60, 99, 99, 99, 0); v[k * 17 + 14] = 90; v[k * 17 + 15] = 2; }
+      v.splice(102, 8, 99, 99, 99, 99, 50, 50, 50, 50); v[110] = 31; v[117] = 24;
+    }
+    for (let k = 0; k < 10; k++) v[118 + k] = (name.padEnd(10))[k].charCodeAt(0);
+    return v;
+  };
+  const cs = v => (-v.reduce((a, b) => a + b, 0)) & 127;
+  let seq = 0;
+  const begin = () => { seq = 0; sx([...HEAD, 0]); };
+  const wait = (v, place) => { sx([...HEAD, 2, seq >> 7, seq & 127, ...(place === undefined ? [0x7F, 0x7F] : [place >> 7, place & 127]), ...v, cs(v)]); seq++; };
+  const answer = () => Array.from(new Uint8Array(e.memory.buffer, e.web_sysex_reply(), e.web_sysex_reply_n()));
+  const pic = () => crypto.createHash("sha1").update(new Uint8Array(e.memory.buffer, e.web_screen(), 240 * 240 * 2)).digest("hex");
+  const a = voice("TEST A"), b = voice("TEST B"), wild = voice("WILD\x01\x7f", 127);
+
+  { // ENV on a sound whose envelope has a bend (a DX7's two decay steps by way of a level between): DECAY and
+    // SUSTAIN move it and keep the bend, also out to the end of their range and back
+    const bent = voice("BENT");
+    for (let k = 0; k < 6; k++) bent.splice(k * 17, 8, 99, 80, 30, 60, 99, 40, 70, 0);
+    sx([...HEAD, 1, ...bent, cs(bent)]);
+    const eg = () => Array.from({ length: 8 }, (_, k) => e.web_test_eg(k));
+    e.web_buttons(1 << 2); run(12); e.web_buttons(0); run(12);            // ENV
+    assert.deepEqual(eg(), [99, 80, 30, 60, 99, 40, 70, 0], "as it came");
+    e.web_enc(4, 5); run(12);
+    assert.deepEqual(eg(), [99, 75, 25, 60, 99, 40, 70, 0], "DECAY longer: both steps, the second still slower by as much");
+    e.web_enc(5, 10); run(12);
+    assert.deepEqual(eg(), [99, 75, 25, 60, 99, 50, 80, 0], "SUSTAIN up: the level between goes with it");
+    e.web_enc(5, -99); run(12);
+    assert.deepEqual(eg().slice(4), [99, 0, 0, 0], "down to nothing");
+    e.web_enc(5, 70); run(12);
+    assert.deepEqual(eg().slice(4), [99, 40, 70, 0], "and back: the bend is as the sound had it");
+    e.web_enc(4, -5); run(12);
+    e.web_buttons(1 << 6); run(12); e.web_buttons(0); run(300);         // HOME
+  }
+  const before = pic();
+  sx([...HEAD, 1, ...a, cs(a)]);
+  assert.notEqual(pic(), before, "a voice to hear: the screen says it came");
+  assert.ok(slot() < 128 && mine() === 0 && e.web_flash_writes_count() === 0, "heard only: nothing stored, the place as it was");
+  sx([...HEAD, 1, ...a, (cs(a) + 1) & 127]); // (a wrong check: ignored)
+
+  begin(); wait(a); wait(b); sx([...HEAD, 3, 3]);
+  assert.ok(mine() === 0 && e.web_flash_writes_count() === 0, "one voice short at the end: nothing changes");
+  begin(); wait(a); wait(b); wait(wild); sx([...HEAD, 3, 3]);
+  assert.deepEqual(answer(), [...HEAD, 0x7F, 3, 1, 0, 3, 1, 0, 1, 2], "and the answer says so: 3 loaded, places 129..131");
+  assert.equal(mine(), 3, "three voices, all there: three of yours");
+  begin(); wait(a); seq = 0; wait(a); assert.deepEqual(answer().slice(5, 9), [2, 1, 0, 1], "a voice sent twice: taken once, and answered");
+  seq = 3; wait(b); assert.deepEqual(answer().slice(5, 9), [2, 0, 0, 1], "a voice out of turn: not taken");
+  sx([...HEAD, 6]); assert.deepEqual(answer().slice(5, 11), [6, 1, 0, 3, 1, 0], "asked how things are: 3 of yours, playing 129");
+  assert.equal(slot(), 128, "and the first of them plays (129)");
+  assert.equal(e.web_flash_writes_count(), 1, "stored once");
+  assert.equal(e.web_test_tone(0), 0, "the factory's first place is the factory's");
+  e.web_enc(2, 1); run(12); e.web_enc(2, 1); run(12);
+  assert.equal(slot(), 130, "the wild one is there too (131)");
+  e.web_keys(0b10010001); run(700); e.web_keys(0); run(700);   // and playing it harms nothing
+  e.web_enc(2, 1); run(12);
+  assert.equal(slot(), 0, "after it: round to 1");
+  begin(); wait(b, 129); sx([...HEAD, 3, 1]);
+  assert.ok(mine() === 3 && slot() === 129, "a voice for a place by its number: there (130), in place of what was");
+  { // a voice with the sound's own settings: TONE, the effects that are on, their values (out of range: brought in)
+    const x = [64 + 20, 64, 64 - 10, 0b001100, ...Array(18).fill(40)]; x[4 + 2 * 3] = 14; x[4 + 5 * 3] = 9;
+    begin(); sx([...HEAD, 7, 0, 0, 1, 3, ...a, cs(a), ...x, cs(x)]); sx([...HEAD, 3, 1]);
+    assert.ok(e.web_test_tone(131) === 20 && (e.web_test_fx(131, 6) & 255) === 0b001100, "its TONE and its effects on (phaser, chorus)");
+    assert.ok(e.web_test_fx(131, 6) >> 8 === 14 && e.web_test_fx(131, 15) >> 8 === 2, "their values, a type kept to 0..2");
+    // a place read back (for a backup): what was put there, in the form it can be sent again
+    sx([...HEAD, 8, 1, 3]);
+    const kept = x.slice(); kept[4 + 1 * 3] = 2; kept[4 + 5 * 3] = 2;   // (FILTER's and REVERB's types: 0..2)
+    assert.deepEqual(answer(), [...HEAD, 0x7E, 1, 3, 1, ...a, cs(a), ...kept, cs(kept)], "read back: the voice and its settings");
+    sx([...HEAD, 8, 1, 100]); assert.deepEqual(answer(), [...HEAD, 0x7E, 1, 100, 0], "an empty place: said so");
+    for (let k = 0; k < 128; k++) {           // the factory's sounds too, every one (the bank has values above 99 in places): read, sent to another place, read again: the same to the byte
+      sx([...HEAD, 8, 0, k]); const got = answer();
+      assert.ok(got.length === 160 && got[7] === 1, "a factory place read");
+      { // and every value is in a DX7 voice's range, whatever the bank the factory's sounds come from holds
+        const v = got.slice(8, 136), over = [];
+        for (let op = 0; op < 6; op++) { for (let j = 0; j < 11; j++) if (v[op * 17 + j] > 99) over.push(op * 17 + j); if (v[op * 17 + 12] >> 3 > 14) over.push(op * 17 + 12); for (const j of [14, 16]) if (v[op * 17 + j] > 99) over.push(op * 17 + j); }
+        for (const j of [102, 103, 104, 105, 106, 107, 108, 109, 112, 113, 114, 115]) if (v[j] > 99) over.push(j);
+        assert.deepEqual(over, [], `factory sound ${k + 1}: nothing out of range`);
+      }
+      begin(); sx([...HEAD, 7, 0, 0, 1, 90, ...got.slice(8)]); sx([...HEAD, 3, 1]);
+      sx([...HEAD, 8, 1, 90]); assert.deepEqual(answer().slice(8), got.slice(8), `factory sound ${k + 1}: the same after the round`);
+      sx([...HEAD, 5, 1, 90]);
+    }
+    begin(); sx([...HEAD, 7, 0, 0, 1, 3, ...a, cs(a), ...x, (cs(x) + 1) & 127]);
+    assert.deepEqual(answer().slice(5, 9), [7, 0, 0, 0], "a wrong check on the settings: not taken");
+    sx([...HEAD, 5, 1, 3]);
+  }
+  sx([...HEAD, 5, 1, 1]); assert.ok(mine() === 2 && slot() === 0, "a place emptied: one fewer, and off it");
+  const nm = i => String.fromCharCode(...Array.from({ length: 10 }, (_, k) => e.web_test_name(i, k))).trimEnd();
+  const was = nm(3);
+  begin(); wait(b, 3); sx([...HEAD, 3, 1]);
+  assert.ok(nm(3) === "TEST B" && slot() === 3 && mine() === 2, "a voice for one of the first 128: it replaces the factory's (4)");
+  sx([...HEAD, 5, 0, 3]);
+  assert.ok(nm(3) === was && mine() === 2, "that place as at first: the factory's sound is back");
+  begin(); for (let k = 0; k < 127; k++) wait(a); sx([...HEAD, 3, 127]);
+  assert.equal(mine(), 2, "more voices than empty places: nothing changes");
+  begin(); for (let k = 0; k < 126; k++) wait(a); sx([...HEAD, 3, 126]);
+  assert.equal(mine(), 128, "exactly as many as there is room: all 128 of yours full");
+  { // the patterns and the instrument's settings: read, set, stored, and there after a restart (for a backup)
+    const pat = []; for (let k = 0; k < 16; k++) pat.push(k % 3 ? 1 : 2, k === 5 ? 1 : 0, 48 + k, 60, 0, 0); pat.push(16);
+    sx([...HEAD, 9, 3]); const empty = answer();
+    assert.ok(empty.length === 6 + 97 + 1 && empty[5] === 3 && empty[6 + 96] === 16, "a pattern read: 97 bytes, a new one 16 steps long");
+    sx([...HEAD, 0x0A, 3, ...pat, cs(pat)]); assert.deepEqual(answer().slice(5, 7), [0x0A, 1], "a pattern set: taken");
+    sx([...HEAD, 9, 3]); assert.deepEqual(answer(), [...HEAD, 0x7D, 3, ...pat, cs(pat)], "and read back as it was set");
+    sx([...HEAD, 0x0A, 3, ...pat, (cs(pat) + 1) & 127]); assert.deepEqual(answer().slice(5, 7), [0x0A, 0], "a wrong check: not taken");
+    const set = [0, 96, 60, 30, 64 + 5, 2, 3, 4, 80, 1, 55], wild = [2, 127, 127, 127, 127, 2, 9, 4, 127, 1, 0];
+    sx([...HEAD, 0x0A, 0x7F, ...set, cs(set)]); sx([...HEAD, 9, 0x7F]);
+    assert.deepEqual(answer(), [...HEAD, 0x7D, 0x7F, ...set, cs(set)], "the settings set and read back: tempo 96, swing 60, glide 30, transp +5 ..");
+    sx([...HEAD, 0x0A, 0x7F, ...wild, cs(wild)]); sx([...HEAD, 9, 0x7F]);
+    const tame = answer().slice(6, 17);
+    assert.deepEqual(tame, [2, 44, 75, 99, 64 + 12, 2, 4, 4, 100, 1, 20], "out of range: brought in (tempo 300, swing 75, glide 99, transp +12, gates 100 and 20)");
+    sx([...HEAD, 0x0A, 0x7F, ...set, cs(set)]);
+    const w0 = e.web_flash_writes_count();
+    sx([...HEAD, 0x0B]); assert.ok(answer()[6] === 1 && e.web_flash_writes_count() === w0 + 2, "stored: the settings' piece and the tracks'");
+    const two = (await WebAssembly.instantiate(wasm, {})).instance.exports; two._initialize?.();
+    new Uint8Array(two.memory.buffer, two.web_nor(), two.web_nor_size()).set(new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()));
+    two.web_boot(); two.web_test_still(1); for (let k = 0; k < 900; k++) two.web_render(128);
+    const ask2 = m => { new Uint8Array(two.memory.buffer, two.web_sysex_buf(), 640).set(m); two.web_sysex(m.length); return Array.from(new Uint8Array(two.memory.buffer, two.web_sysex_reply(), two.web_sysex_reply_n())); };
+    assert.deepEqual(ask2([...HEAD, 9, 3]).slice(6, 6 + 97), [...pat.slice(0, 96), 8], "after a restart: the pattern (8 steps now: the settings made the rate 1/8, in a one-bar loop)");
+    assert.deepEqual(ask2([...HEAD, 9, 0x7F]).slice(6, 17), set, "and the settings");
+  }
+  { // SAVE with every place of yours taken, as with any: the sound goes into the place it is in, no other is touched
+    const nm = i => String.fromCharCode(...Array.from({ length: 10 }, (_, k) => e.web_test_name(i, k))).trimEnd();
+    while (slot() !== 5) { e.web_enc(2, slot() > 5 && slot() < 128 ? -1 : 1); run(12); }
+    const writes = e.web_flash_writes_count(), five = nm(5), six = nm(6), had = mine();
+    e.web_enc(3, 9); run(12);
+    e.web_buttons(1 << 7); run(320); e.web_buttons(0); run(12);
+    assert.ok(e.web_flash_writes_count() > writes && slot() === 5, "SAVE held: saved, and still on place 6");
+    assert.equal(e.web_test_tone(5), 9, "the edit is in place 6");
+    assert.ok(nm(5) === five && nm(6) === six && mine() === had, "under its name; the place after it and yours are as they were");
+  }
+}
+
+// MIDI out: a key sends its note on and off; a note that comes in over MIDI is not sent out again
+{
+  const n0 = ex.web_test_midi_count();
+  ex.web_keys(1 << 3); peak(20);
+  assert.equal(ex.web_test_midi_count(), n0 + 1, "a key down: one message out");
+  assert.equal(ex.web_test_midi_last() >> 16, 0x90, "a note on");
+  const note = ex.web_test_midi_last() >> 8 & 127;
+  ex.web_keys(0); peak(20);
+  assert.equal(ex.web_test_midi_last(), 0x80 << 16 | note << 8, "the key up: that note off");
+  ex.web_midi(0x90, 60, 100); peak(20); ex.web_midi(0x80, 60, 0); peak(700);
+  assert.equal(ex.web_test_midi_count(), n0 + 2, "a note in over MIDI is played, not sent back");
+  tap(B.ARP); ex.web_keys(0b10001); peak(300); ex.web_keys(0); peak(700);
+  assert.ok(ex.web_test_midi_count() > n0 + 6, "the arpeggiator's notes go out too");
+  hold(B.ARP, 900);
+}
+
+// SEQ, stopped: REC held empties the pattern and leaves it ready to record
+{
+  tap(B.SEQ); tap(B.REC); tap(B.REC);
+  for (const key of [2, 5]) { ex.web_keys(1 << key); peak(30); ex.web_keys(0); peak(30); }
+  tap(B.REC);
+  const filled = [0, 1, 2, 3, 4, 5, 6, 7].filter((i) => ex.web_test_step(i)).length;
+  assert.ok(filled >= 2, "steps recorded");
+  hold(B.REC, 900);
+  assert.equal([...Array(16).keys()].filter((i) => ex.web_test_step(i)).length, 0, "REC held: the pattern is empty");
+  assert.ok(st().rec === 1 && st().cursor === 0, "and it records again from the first step");
+  tap(B.REC); tap(B.REC); hold(B.SEQ, 900);
+}
+// SEQ, REC once: it waits, the first key starts the loop and is its first note; what is played after lands in
+// the steps as they pass. PLAY stops it and the keys only play again. REC twice: STEP, key by key, standing still
+{
+  const steps = () => [...Array(16).keys()].filter((i) => ex.web_test_step(i));
+  const press = (key, blocks) => { ex.web_keys(1 << key); peak(blocks); ex.web_keys(0); peak(blocks); };
+  tap(B.SEQ); hold(B.REC, 900);                              // an empty track
+  assert.equal(ex.web_test_rec(), 1, "REC held: cleared, and REC");
+  ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
+  assert.equal(ex.web_test_rec(), 2, "REC again: STEP");
+  ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
+  assert.equal(ex.web_test_rec(), 0, "and again: off");
+  ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(60);
+  assert.ok(ex.web_test_rec() === 1 && st().playing === 0, "REC once: recording, and waiting for a key");
+  press(3, 20);
+  assert.equal(st().playing, 1, "the first key starts the loop");
+  assert.deepEqual(steps(), [0], "and is its first step");
+  peak(150); press(7, 20);
+  assert.ok(steps().length === 2 && steps()[1] > 1, "a key played later: in a later step (" + steps() + ")");
+  peak(400);
+  assert.equal(steps().length, 2, "the loop went round: the two notes are kept");
+  tap(B.PLAY);
+  assert.ok(st().playing === 0 && ex.web_test_rec() === 0, "PLAY: stopped, and not recording");
+  press(5, 20);
+  assert.ok(st().playing === 0 && steps().length === 2, "a key now only plays");
+  ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
+  ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
+  assert.equal(ex.web_test_rec(), 2, "REC twice: STEP");
+  ex.web_enc(3, 5); peak(40);
+  press(9, 20);
+  assert.ok(st().playing === 0 && steps().length === 3, "STEP: a key goes into the cursor's step, the loop stands still");
+  ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
+  hold(B.REC, 900);                                          // empty, and REC
+  peak(900);                                                 // (the notes played above: died away)
+  tap(B.PLAY);
+  const click = peak(200);
+  assert.ok(click > 0.01 && click < 0.2, "recording an empty loop: the beat is heard, quietly (" + click.toFixed(3) + ")");
+  ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(40);
+  assert.equal(ex.web_test_rec(), 0, "REC while it plays: off");
+  assert.equal(peak(300), 0, "not recording: no click");
+  tap(B.PLAY);
+  // a key held while the loop is recorded: its note lasts as long as it was held, whatever GATE is; GATE then
+  // makes all of them shorter or longer together; a step entered by hand lasts one step
+  {
+    const sounding = (blocks) => { let n = 0; for (let k = 0; k < blocks; k++) { ex.web_render(128); if (ex.web_test_sounding(0)) n++; } return n; };
+    ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);   // REC, waiting
+    ex.web_keys(1 << 3); peak(172); ex.web_keys(0); peak(20);         // held for a beat (120 a minute: 172 blocks)
+    const long = ex.web_test_step_len(0);
+    console.log("a note held a beat: " + long + " steps long at GATE " + ex.web_test_gate());
+    assert.ok(Math.abs(long * ex.web_test_gate() / 100 - 4) <= 0.5, "held a beat of sixteenths: sounds four steps");
+    ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);   // recording off, it plays on
+    peak(689 - 172 - 60);                                             // to the loop's start
+    const once = sounding(689);
+    assert.ok(Math.abs(once - 172) < 25, "played back: as long as it was held (" + once + " blocks of 172)");
+    ex.web_enc(5, -25); peak(40);
+    const short = sounding(689);
+    assert.ok(short < once * 0.65 && short > once * 0.35, "GATE halved: half as long (" + short + ")");
+    ex.web_enc(5, 25); peak(40);
+    tap(B.PLAY);
+    ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
+    ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);   // STEP
+    ex.web_enc(3, 8); peak(60);
+    ex.web_keys(1 << 5); peak(172); ex.web_keys(0); peak(20);
+    assert.ok(ex.web_test_step(8) === 1 && ex.web_test_step_len(8) === 1, "STEP: however long the key is held, one step");
+    ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
+    hold(B.REC, 900);
+    ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
+    ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
+    assert.equal(ex.web_test_rec(), 0, "left empty and off");
+  }
+  hold(B.SEQ, 900);
+}
+// SEQ: SEL held and REC takes back the last recording on the picked track (again: brings it back), and an
+// emptied track; SEL held and SELECT copies the picked track onto the next one and goes there
+{
+  const steps = () => [...Array(16).keys()].filter((i) => ex.web_test_step(i));
+  const press = (b) => { ex.web_buttons(1 << b); peak(10); ex.web_buttons(0); peak(10); };
+  const with_sel = (b) => { ex.web_buttons(1 << 1); peak(10); ex.web_buttons(1 << 1 | 1 << b); peak(10); ex.web_buttons(1 << 1); peak(10); ex.web_buttons(0); peak(10); };
+  const k = (key) => { ex.web_keys(1 << key); peak(20); ex.web_keys(0); peak(20); };
+  tap(B.SEQ); hold(B.REC, 900); press(11);                   // an empty track, STEP
+  k(3); k(5); press(11);
+  assert.deepEqual(steps(), [0, 1], "two steps entered");
+  press(11); press(11); k(7); press(11);                     // a second recording: one more
+  assert.deepEqual(steps(), [0, 1, 2], "and a third in a second recording");
+  with_sel(11);
+  assert.deepEqual(steps(), [0, 1], "SEL + REC: the second recording is taken back");
+  assert.equal(ex.web_test_rec(), 0, "and REC is as it was");
+  with_sel(11);
+  assert.deepEqual(steps(), [0, 1, 2], "again: it is back");
+  hold(B.REC, 900);
+  assert.deepEqual(steps(), [], "REC held: empty");
+  with_sel(11);
+  assert.deepEqual(steps(), [0, 1, 2], "SEL + REC: the emptied track is back");
+  while (ex.web_test_rec()) press(11);
+  ex.web_buttons(1 << 1); peak(10); ex.web_enc(0, 1); peak(40); ex.web_buttons(0); peak(10);
+  assert.equal(ex.web_test_picked(), 1, "SEL + SELECT: on to the next track");
+  assert.deepEqual(steps(), [0, 1, 2], "with the first one's notes");
+  with_sel(11);
+  assert.deepEqual(steps(), [], "SEL + REC there: the copy is taken back");
+  ex.web_enc(0, -1); peak(40);
+  assert.ok(ex.web_test_picked() === 0 && steps().length === 3, "the first track kept its notes");
+  with_sel(11);
+  assert.deepEqual(steps(), [0, 1, 2], "SEL + REC on another track than the one it was about: nothing");
+  hold(B.REC, 900); while (ex.web_test_rec()) press(11);
+  hold(B.SEQ, 900);
+}
+// program change over MIDI picks a sound; bank select (CC 0 or CC 32) reaches the places 129..256
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+  e._initialize?.(); e.web_boot(); e.web_test_still(1);
+  const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
+  run(900);
+  const slot = () => e.web_test_slot() & 255;
+  e.web_midi(0xC0, 5, 0); run(20);
+  assert.equal(slot(), 5, "program change 5: place 6");
+  e.web_midi(0xC3, 127, 0); run(20);
+  assert.equal(slot(), 127, "on any channel: place 128");
+  e.web_midi(0xB0, 0, 1); e.web_midi(0xC0, 0, 0); run(20);
+  assert.equal(slot(), 127, "bank 1, an empty place: the sound stays");
+  e.web_midi(0xB0, 0, 0); e.web_midi(0xC0, 9, 0); run(20);
+  {                                                          // a sound into place 129, as a computer puts it there: place 10's
+    const sx = bytes => { new Uint8Array(e.memory.buffer, e.web_sysex_buf(), 640).set(bytes); e.web_sysex(bytes.length); run(12); };
+    const HEAD = [0x7D, 0x6F, 0x72, 0x62];
+    sx([...HEAD, 8, 0, 9]);
+    const got = [...new Uint8Array(e.memory.buffer, e.web_sysex_reply(), e.web_sysex_reply_n())];
+    sx([...HEAD, 0]); sx([...HEAD, 7, 0, 0, 1, 0, ...got.slice(8, 8 + 129 + 23)]); sx([...HEAD, 3, 1]);
+  }
+  assert.equal(slot(), 128, "a sound loaded into place 129, and playing");
+  e.web_midi(0xC0, 3, 0); run(20);
+  assert.equal(slot(), 3, "bank 0 still: place 4");
+  e.web_midi(0xB0, 0, 1); e.web_midi(0xB0, 32, 0); e.web_midi(0xC0, 0, 0); run(20);
+  assert.equal(slot(), 128, "bank 1 as a DAW sends it, CC 0 = 1 then CC 32 = 0: place 129");
+  e.web_midi(0xB0, 0, 0); e.web_midi(0xC0, 3, 0); run(20);
+  e.web_midi(0xB0, 32, 1); e.web_midi(0xC0, 0, 0); run(20);
+  assert.equal(slot(), 128, "bank 1 by CC 32, program 0: place 129");
+  e.web_midi(0xC0, 1, 0); run(20);
+  assert.equal(slot(), 128, "the bank is kept: program 1 is the empty place 130, the sound stays");
+  e.web_midi(0xB0, 0, 2); e.web_midi(0xC0, 0, 0); run(20);
+  assert.equal(slot(), 128, "a bank there is none of: the sound stays");
+  e.web_midi(0xB0, 0, 0); e.web_midi(0xB0, 32, 0); e.web_midi(0xC0, 0, 0); run(20);
+  assert.equal(slot(), 0, "bank 0 again: place 1");
+  e.web_midi(0x90, 60, 100); run(20); e.web_midi(0x80, 60, 0); run(20);   // (notes as before)
+  // PRESETS on the FM-1 sends the place out: bank select (CC 0, CC 32), then the program change
+  const n0 = e.web_test_midi_count();
+  e.web_midi(0xC0, 126, 0); run(20);
+  assert.equal(e.web_test_midi_count(), n0, "a program change that came in is not sent back");
+  e.web_enc(2, 1); run(20);
+  assert.equal(slot(), 127, "PRESETS up: place 128");
+  assert.equal(e.web_test_midi_count(), n0 + 3, "three messages out");
+  assert.equal(e.web_test_midi_last(), 0xC0 << 16 | 127 << 8, "the last one: program 127");
+  e.web_enc(2, 1); run(20);
+  assert.equal(slot(), 128, "PRESETS up again: place 129");
+  assert.equal(e.web_test_midi_last(), 0xC0 << 16 | 0 << 8, "program 0 (in bank 1)");
+}
+// parts: a track's notes sound with the track's own patch and play on when the keys' sound is changed
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+  e._initialize?.(); e.web_boot(); e.web_test_still(1);
+  const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
+  // what sounds over n blocks: how loud at most, and how often the left side crosses zero (the pitch and timbre)
+  const hear = n => {
+    let peak = 0, cross = 0, was = 0;
+    for (let k = 0; k < n; k++) {
+      e.web_render(128);
+      for (const x of new Float32Array(e.memory.buffer, e.web_out_l(), 128)) {
+        peak = Math.max(peak, Math.abs(x));
+        if (was <= 0 && x > 0) cross++;
+        if (x) was = x;
+      }
+    }
+    return { peak, cross };
+  };
+  run(900);
+  const slot = () => e.web_test_slot() & 255, live = part => e.web_test_part_live(part);
+  e.web_test_track(1, 0);                                   // track 1: the sound of place 1
+  e.web_test_part_note(1, 60, 100);
+  const a = hear(150);
+  assert.ok(a.peak > 0.01, "a track's note sounds");
+  assert.equal(live(1), 1, "one note of track 1");
+  assert.equal(live(0), 0, "none of the keys'");
+  e.web_keys(1 << 3); run(30);                              // a key: a note of the keys' sound beside it
+  assert.equal(live(0), 1, "a key down: one note of the keys'");
+  assert.equal(live(1), 1, "the track's goes on");
+  e.web_midi(0xC0, 40, 0); run(30);                         // another sound for the keys
+  assert.equal(slot(), 40, "program change: place 41");
+  assert.equal(live(0), 0, "the keys' note ended with its sound");
+  assert.equal(live(1), 1, "the track's note plays on, in its own sound");
+  e.web_keys(0); run(10);
+  e.web_test_part_note(1, 60, 0); run(4000);
+  assert.equal(live(1), 0, "let go: it rings out and ends");
+  // the same note in two parts is two notes, let go one by one
+  e.web_test_part_note(1, 64, 100); e.web_test_part_note(2, 64, 100); run(10);
+  assert.ok(live(1) === 1 && live(2) === 1, "the same note in two tracks: two notes");
+  e.web_test_part_note(1, 64, 0); run(4000);
+  assert.ok(live(1) === 0 && live(2) === 1, "track 1's let go: track 2's still held");
+  e.web_test_part_note(2, 64, 0); run(4000);
+  // a track sounds like its own patch, whatever the keys' is: the same note, two different sounds
+  e.web_test_track(1, 0); e.web_test_part_note(1, 48, 100); const s1 = hear(200); e.web_test_part_note(1, 48, 0); run(4000);
+  e.web_test_track(1, 30); e.web_test_part_note(1, 48, 100); const s2 = hear(200); e.web_test_part_note(1, 48, 0); run(4000);
+  assert.ok(s1.peak > 0.01 && s2.peak > 0.01, "both sound");
+  assert.ok(Math.abs(s1.cross - s2.cross) > 3 || Math.abs(s1.peak - s2.peak) > 0.02 * Math.max(s1.peak, s2.peak),
+            `another patch for the track: another sound (${s1.cross}/${s1.peak.toFixed(3)} against ${s2.cross}/${s2.peak.toFixed(3)})`);
+  // with all twelve notes taken by a track, a key still gets one: the oldest gives way
+  for (let n = 0; n < 12; n++) e.web_test_part_note(2, 40 + n, 100);
+  run(10);
+  assert.equal(live(2), 12, "twelve notes of a track");
+  e.web_keys(1 << 5); run(10);
+  assert.ok(live(0) === 1 && live(2) === 11, "a key down: one of them gives way");
+  e.web_keys(0);
+}
+// the sequencer's four tracks: the picked one is the instrument in the hands, a track left keeps its sound
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+  e._initialize?.(); e.web_boot(); e.web_test_still(1);
+  const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
+  const tap = b => { e.web_buttons(1 << b); run(30); e.web_buttons(0); run(30); };
+  const key = k => { e.web_keys(1 << k); run(30); e.web_keys(0); run(30); };
+  const slot = () => e.web_test_slot() & 255, live = part => e.web_test_part_live(part);
+  // the most notes of each part sounding at once over n blocks
+  const most = n => { const m = [0, 0, 0, 0, 0]; for (let k = 0; k < n; k++) { e.web_render(128); for (let p = 0; p < 5; p++) m[p] = Math.max(m[p], live(p)); } return m; };
+  const SEL = 1, SEQ = 9, PLAY = 10, REC = 11, KNOB1 = 3, SELECT = 0;
+  run(900);
+  e.web_midi(0xC0, 10, 0); run(30);
+  tap(SEQ); tap(REC); tap(REC);
+  key(3); key(7); key(10);                                  // track 1: three steps, with the sound of place 11
+  assert.equal(e.web_test_step(0) + e.web_test_step(1) + e.web_test_step(2), 3, "three steps recorded on track 1");
+  tap(REC);
+  e.web_enc(SELECT, 1); run(30);                             // on to track 2: empty, so the sound stays in the hands
+  assert.equal(slot(), 10, "an empty track picked: the sound stays");
+  assert.equal(e.web_test_step(0), 0, "track 2 is empty");
+  e.web_midi(0xC0, 40, 0); run(30);                         // another sound for it
+  assert.equal(slot(), 40, "PRESETS on track 2: place 41");
+  tap(REC); tap(REC); key(5); key(12); tap(REC);
+  assert.equal(e.web_test_step(0) + e.web_test_step(1), 2, "two steps recorded on track 2");
+  tap(PLAY);
+  let m = most(700);
+  assert.ok(m[1] > 0, "playing: track 1 sounds on in the sound it kept (its own part)");
+  assert.ok(m[0] > 0, "and track 2, the picked one, as the keys do");
+  assert.ok(m[2] === 0, "track 2 has no part of its own while it is picked");
+  e.web_midi(0xC0, 41, 0); run(30);                         // the picked track changes instrument while it plays
+  assert.equal(slot(), 41, "another sound for the picked track");
+  m = most(700);
+  assert.ok(m[1] > 0 && m[0] > 0, "both go on, track 1 untouched by it");
+  e.web_enc(SELECT, -1); run(30);                            // back to track 1: its sound comes back into the hands
+  assert.equal(slot(), 10, "track 1 picked again: its sound is the keys' again");
+  run(400);
+  m = most(700);
+  assert.ok(m[2] > 0, "track 2, left, now plays in the sound it had (place 42)");
+  assert.ok(m[0] > 0, "track 1 as the keys do");
+  assert.ok(m[1] === 0, "and no longer in a part of its own");
+  tap(SEL); run(400);                                       // SEL while playing: the picked track silent
+  m = most(700);
+  assert.ok(m[0] === 0 && m[2] > 0, "track 1 silent, track 2 plays on");
+  tap(SEL);
+  m = most(700);
+  assert.ok(m[0] > 0, "and back");
+  tap(PLAY); run(4000);
+  assert.ok(live(0) + live(1) + live(2) === 0, "stopped: nothing left sounding");
+  // REC held empties the picked track while the others play on: recording a second track, and starting it again
+  tap(PLAY); run(200);
+  e.web_enc(SELECT, 1); run(30);                            // track 2, with its two notes
+  assert.ok(e.web_test_step(0) + e.web_test_step(1) === 2, "track 2 has its notes");
+  e.web_buttons(1 << REC); run(300); e.web_buttons(0); run(30);
+  let left = 0; for (let k = 0; k < 16; k++) left += e.web_test_step(k);
+  assert.equal(left, 0, "REC held while playing: track 2 is empty");
+  e.web_enc(SELECT, -1); run(30);
+  assert.equal(e.web_test_step(0) + e.web_test_step(1) + e.web_test_step(2), 3, "track 1 still has its three");
+  m = most(700);
+  assert.ok(m[0] > 0, "and plays on");
+  // a rate turned while it plays: the tracks stay on the same beat of the loop (one clock for all of them)
+  for (const turn of [1, 1, -3, 2, -1, 1]) {
+    run(37); e.web_enc(4, turn); run(53);
+    for (let k = 0; k < 40; k++) {
+      run(7);
+      const beats = [0, 1, 2, 3].map(t => e.web_test_beat(t));
+      assert.ok(beats.every(x => x === beats[0]), "the tracks on one beat after a rate was turned: " + beats);
+    }
+  }
+  e.web_enc(4, -1); run(30);
+  tap(REC); tap(PLAY); run(2000);                           // (REC held left recording on: off again)
+  // the loop longer: both tracks in it still
+  e.web_enc(6, 1); run(30);
+  tap(PLAY);
+  m = most(1400);
+  assert.ok(m[0] > 0 && m[2] === 0, "two bars: track 1 plays, track 2 (emptied) is silent");
+  tap(PLAY);
+}
+// the tracks' sounds are stored: back after a restart; a store from before them has none; in a backup and out of one
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const boot = async (nor) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    e._initialize?.();
+    if (nor) new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).set(nor);
+    e.web_boot(); e.web_test_still(1);
+    return e;
+  };
+  const tools = (e) => {
+    const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
+    return {
+      run,
+      tap: b => { e.web_buttons(1 << b); run(30); e.web_buttons(0); run(30); },
+      key: k => { e.web_keys(1 << k); run(30); e.web_keys(0); run(30); },
+      slot: () => e.web_test_slot() & 255,
+      most: n => { const m = [0, 0, 0, 0, 0]; for (let k = 0; k < n; k++) { e.web_render(128); for (let p = 0; p < 5; p++) m[p] = Math.max(m[p], e.web_test_part_live(p)); } return m; },
+      sx: bytes => { new Uint8Array(e.memory.buffer, e.web_sysex_buf(), 640).set(bytes); e.web_sysex(bytes.length); run(12); },
+      reply: () => { const n = e.web_sysex_reply_n(); return [...new Uint8Array(e.memory.buffer, e.web_sysex_reply(), n)]; },
+      nor: () => new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice(),
+    };
+  };
+  const HEAD = [0x7D, 0x6F, 0x72, 0x62], SEQ = 9, PLAY = 10, REC = 11, SAVE = 7, KNOB1 = 3, SELECT = 0;
+  const one = await boot(), a = tools(one);
+  a.run(900);
+  const before = a.nor();                                   // (a store from before the tracks had sounds: the factory's)
+  one.web_midi(0xC0, 10, 0); a.run(30);
+  a.tap(SEQ); a.tap(REC); a.tap(REC); a.key(3); a.key(7); a.tap(REC);   // track 1 with the sound of place 11
+  one.web_enc(SELECT, 1); a.run(30);
+  one.web_midi(0xC0, 40, 0); a.run(30);                     // track 2, picked, with place 41
+  a.tap(REC); a.tap(REC); a.key(5); a.tap(REC);
+  a.sx([...HEAD, 9, 0x40]);                                 // track 1's kept sound, as a backup reads it
+  const kept = a.reply();
+  assert.ok(kept.length === 6 + 154 + 1 && kept[5] === 0x40 && kept[6] === 1, "a left track's sound can be read: 154 bytes, in use");
+  assert.equal((kept[7] & 1) << 7 | kept[8], 10, "it is from place 11");
+  assert.equal((kept[7] >> 1 & 7) - 1, 3, "and says its rate: 1/16");
+  assert.equal(kept[7] >> 4, 1, "and the loop's length: one bar");
+  a.sx([...HEAD, 9, 0x41]);
+  const mine = a.reply();
+  assert.ok(mine[6] === 1 && ((mine[7] & 1) << 7 | mine[8]) === 40, "the picked track's is the sound in the hands: place 41");
+  a.sx([...HEAD, 0x0A, 0x41, ...kept.slice(6)]); a.run(60);  // a backup's sound for the picked track: into the hands
+  assert.equal(a.slot(), 10, "set for the picked track: it is in the hands (place 11)");
+  a.sx([...HEAD, 0x0A, 0x41, ...mine.slice(6)]); a.run(60);
+  assert.equal(a.slot(), 40, "and back");
+  a.sx([...HEAD, 9, 0x41]);
+  assert.deepEqual([...a.reply()], [...mine], "read again: the same to the byte");
+  one.web_buttons(1 << SAVE); a.run(400); one.web_buttons(0); a.run(60);   // SAVE on the SEQ page: the tracks
+  const two = await boot(a.nor()), b = tools(two);          // switched off and on
+  b.run(900);
+  b.tap(SEQ); b.tap(PLAY);
+  let m = b.most(700);
+  assert.ok(m[1] > 0, "after a restart track 1 plays in the sound it kept");
+  assert.ok(m[0] > 0 && m[2] === 0, "and track 2 is the picked one again, as the keys");
+  two.web_enc(SELECT, -1); b.run(30);
+  assert.equal(b.slot(), 10, "track 1 picked: its sound (place 11) is back in the hands");
+  b.tap(PLAY); b.run(2000);
+  // a store written before the tracks had sounds: it starts as before, the tracks follow the keys
+  const three = await boot(before), c = tools(three);
+  c.run(900);
+  c.sx([...HEAD, 9, 0x41]);
+  assert.equal(c.reply()[6], 0, "a store from before: no track but the picked one has a sound");
+  // out of a backup: the kept sound set from the message, then it plays in its own part
+  c.tap(SEQ); c.tap(REC); c.tap(REC); c.key(3); c.key(7); c.tap(REC); three.web_enc(SELECT, 1); c.run(30);
+  c.sx([...HEAD, 0x0A, 0x40, ...kept.slice(6)]);
+  c.sx([...HEAD, 9, 0x40]);
+  const again = c.reply();
+  assert.deepEqual(again.slice(6), kept.slice(6), "a track's sound set from a backup reads back the same");
+  c.tap(PLAY);
+  m = c.most(700);
+  assert.ok(m[1] > 0, "and the track plays with it");
+  c.tap(PLAY);
+  c.sx([...HEAD, 0x0A, 0x40, ...kept.slice(6, 6 + 153), (kept[6 + 154] + 1) & 127]);
+  c.sx([...HEAD, 0x0A, 0x40, ...new Array(154).fill(0), 0]);
+  c.sx([...HEAD, 9, 0x40]);
+  assert.equal(c.reply()[6], 0, "set to none: the track follows the keys again");
+}
+// SAVE on the SEQ page: the tracks are stored, no sound goes to a place and nothing is asked
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const boot = async (nor) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    e._initialize?.();
+    if (nor) new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).set(nor);
+    e.web_boot(); e.web_test_still(1);
+    return e;
+  };
+  const e = await boot();
+  const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
+  const tap = b => { e.web_buttons(1 << b); run(30); e.web_buttons(0); run(30); };
+  const key = k => { e.web_keys(1 << k); run(30); e.web_keys(0); run(30); };
+  const state = () => e.web_test_slot(), SEQ = 9, REC = 11, SAVE = 7, HOME = 6;
+  run(900);
+  const w0 = e.web_flash_writes_count();
+  tap(SEQ); tap(REC); tap(REC); key(3); key(7); tap(REC);
+  e.web_buttons(1 << SAVE); run(200);
+  assert.equal(e.web_flash_writes_count(), w0, "SAVE on SEQ, not yet 0.7 s: nothing stored");
+  run(200);
+  assert.equal(e.web_flash_writes_count(), w0 + 2, "held: the settings' piece and the tracks' are stored");
+  run(400); e.web_buttons(0); run(60);
+  assert.equal(e.web_flash_writes_count(), w0 + 2, "let go: nothing more");
+  assert.equal(state() >> 17, 0, "no sound of yours was made");
+  const again = await boot(new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice());
+  for (let k = 0; k < 900; k++) again.web_render(128);
+  assert.equal(again.web_test_step(0) + again.web_test_step(1), 2, "after a restart the track's notes are there");
+  tap(HOME);                                                // on another page SAVE is the sound's, as before
+  e.web_buttons(1 << SAVE); run(400); e.web_buttons(0); run(60);
+  assert.equal(e.web_flash_writes_count(), w0 + 5, "SAVE on HOME: the sound into its place (the settings' piece, the sound's, the tracks')");
+  assert.equal(state() >> 17, 0, "and no other place is made");
+}
+// SAVE on the SEQ page keeps the sound in the hands as it is, edits and effects too: back after a restart
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const boot = async (nor) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    e._initialize?.();
+    if (nor) new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).set(nor);
+    e.web_boot(); e.web_test_still(1);
+    return e;
+  };
+  const e = await boot();
+  const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
+  const tap = b => { e.web_buttons(1 << b); run(30); e.web_buttons(0); run(30); };
+  const FX = 0, SEL = 1, HOME = 6, SAVE = 7, SEQ = 9, KNOB1 = 3, SELECT = 0;
+  run(900);
+  e.web_midi(0xC0, 20, 0); run(30);
+  const fx0 = e.web_test_hands() >> 8;
+  tap(HOME); e.web_enc(KNOB1, 20); run(30);                  // TONE up, and the first effect switched the other way
+  tap(FX); tap(SEL);
+  const hands = e.web_test_hands();
+  assert.equal(hands & 255, 20, "TONE edited: 20");
+  assert.notEqual(hands >> 8, fx0, "an effect switched");
+  tap(SEQ);
+  e.web_buttons(1 << SAVE); run(400); e.web_buttons(0); run(60);
+  assert.equal(e.web_test_tone(20), 0, "the place itself is as it was: nothing went into it");
+  const again = await boot(new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice());
+  for (let k = 0; k < 900; k++) again.web_render(128);
+  assert.equal(again.web_test_slot() & 255, 20, "after a restart: the same place");
+  assert.equal(again.web_test_hands(), hands, "and the sound as it was in the hands: the edit and the effect");
+}
+// a track up to 64 steps long: recorded past the sixteenth, played, stored, in the messages; the keys show a step's notes
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const boot = async (nor) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    e._initialize?.();
+    if (nor) new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).set(nor);
+    e.web_boot(); e.web_test_still(1);
+    return e;
+  };
+  const tools = (e) => {
+    const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
+    return {
+      run,
+      tap: b => { e.web_buttons(1 << b); run(30); e.web_buttons(0); run(30); },
+      key: k => { e.web_keys(1 << k); run(30); e.web_keys(0); run(30); },
+      sx: bytes => { new Uint8Array(e.memory.buffer, e.web_sysex_buf(), 640).set(bytes); e.web_sysex(bytes.length); run(12); },
+      reply: () => { const n = e.web_sysex_reply_n(); return [...new Uint8Array(e.memory.buffer, e.web_sysex_reply(), n)]; },
+    };
+  };
+  const HEAD = [0x7D, 0x6F, 0x72, 0x62], SEQ = 9, PLAY = 10, REC = 11, SAVE = 7, SELECT = 0, KNOB1 = 3, KNOB4 = 6;
+  const cs = v => (-v.reduce((a, b) => a + b, 0)) & 127;
+  const e = await boot(), a = tools(e);
+  a.run(900);
+  a.tap(SEQ);
+  e.web_enc(KNOB4, 1); a.run(30);                           // LENGTH: the loop from one bar to two
+  a.sx([...HEAD, 9, 0]);
+  assert.equal(a.reply()[6 + 96], 32, "two bars of sixteenths: a track 32 steps long");
+  e.web_enc(KNOB4, 1); a.run(30);
+  a.sx([...HEAD, 9, 0]);
+  assert.equal(a.reply()[6 + 96], 48, "three bars: 48 steps");
+  e.web_enc(KNOB4, 1); a.run(30);
+  a.sx([...HEAD, 9, 0]);
+  assert.equal(a.reply()[6 + 96], 64, "four bars: 64 steps");
+  e.web_enc(KNOB4, 5); a.run(30);
+  a.sx([...HEAD, 9, 0]);
+  assert.equal(a.reply()[6 + 96], 64, "and no further");
+  a.sx([...HEAD, 9, 1]);
+  assert.equal(a.reply()[6 + 96], 64, "the loop is every track's: track 2 is 64 steps too");
+  for (let k = 0; k < 30; k++) { e.web_enc(KNOB1, 1); a.run(12); }   // the cursor on step 31, a step a turn
+  a.tap(REC); a.tap(REC); a.key(9); a.tap(REC);
+  assert.equal(e.web_test_step(30), 1, "a note recorded on step 31");
+  assert.equal(e.web_test_step(14), 0, "(and not sixteen steps before it)");
+  e.web_enc(KNOB1, -1); a.run(30);                         // back onto it: its note's key is lit
+  assert.equal(e.web_lit_keys() & 0x7FFFFFF, 1 << 9, "stopped on a step: the key of its note is lit, no other");
+  e.web_enc(KNOB1, -1); a.run(30);
+  assert.equal(e.web_lit_keys() & 0x7FFFFFF, 0, "an empty step: no key lit");
+  // the cursor goes round: back from step 1 it is on the track's last step (64), on from there on the first
+  for (let k = 0; k < 29; k++) { e.web_enc(KNOB1, -1); a.run(12); }
+  e.web_enc(KNOB1, -1); a.run(12);
+  a.tap(REC); a.tap(REC); a.key(11); a.tap(REC);
+  assert.equal(e.web_test_step(63), 1, "back from the first step: the last one (a note recorded on step 64)");
+  e.web_enc(KNOB1, 1); a.run(12);                           // (recording moved it on, round to step 1; a turn more: step 2)
+  for (let k = 0; k < 28; k++) { e.web_enc(KNOB1, 1); a.run(12); }
+  // recording step by step, SEL is a rest: the step stays empty and the cursor moves on
+  for (let k = 0; k < 29; k++) { e.web_enc(KNOB1, -1); a.run(12); }   // the cursor on step 1
+  a.tap(REC); a.tap(REC); a.key(3); a.tap(1); a.key(5); a.tap(REC);
+  assert.deepEqual([e.web_test_step(0), e.web_test_step(1), e.web_test_step(2)], [1, 0, 1], "a note, a rest (SEL), a note");
+  a.tap(PLAY);                                              // it comes round: 30 steps of 43 blocks
+  let heard = 0;
+  for (let k = 0; k < 1500; k++) { e.web_render(128); heard = Math.max(heard, e.web_test_part_live(0)); }
+  assert.ok(heard > 0, "playing: the note on step 31 sounds");
+  a.tap(PLAY); a.run(2000);
+  a.sx([...HEAD, 9, 0x50]);                                 // steps 17..40 of track 1, as a backup reads them
+  const half = a.reply();
+  assert.ok(half.length === 6 + 144 + 1 && half[5] === 0x50, "the later steps can be read: 144 bytes a half");
+  assert.equal(half[6 + (30 - 16) * 6], 1, "step 31 is in them, with its one note");
+  e.web_buttons(1 << SAVE); a.run(400); e.web_buttons(0); a.run(60);
+  const again = await boot(new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice()), b = tools(again);
+  b.run(900);
+  assert.equal(again.web_test_step(30), 1, "after a restart the note on step 31 is there");
+  b.sx([...HEAD, 9, 0]);
+  assert.equal(b.reply()[6 + 96], 64, "and the loop is four bars still");
+  const blank = new Array(144).fill(0);                     // out of a backup: the later steps set, and read back
+  b.sx([...HEAD, 0x0A, 0x50, ...blank, cs(blank)]);
+  assert.equal(again.web_test_step(30), 0, "the later steps set from a message: step 31 empty");
+  b.sx([...HEAD, 0x0A, 0x50, ...half.slice(6, 6 + 144), half[6 + 144]]);
+  assert.equal(again.web_test_step(30), 1, "and set back");
+  b.sx([...HEAD, 0x0A, 0x60, ...half.slice(6, 6 + 144), (half[6 + 144] + 1) & 127]);
+  assert.equal(again.web_test_step(54), 0, "a wrong check: not taken");
+}
+// effects a part: a track's own distortion, filter and phaser are its alone; chorus, delay and reverb are shared, a part's share its own
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+  e._initialize?.(); e.web_boot(); e.web_test_still(1);
+  const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
+  const loud = n => { let s = 0; for (let k = 0; k < n; k++) { e.web_render(128); for (const x of new Float32Array(e.memory.buffer, e.web_out_l(), 128)) s += x * x; } return Math.sqrt(s / (n * 128)); };
+  const FILTER = 1, REVERB = 5;
+  run(900);
+  e.web_midi(0xC0, 0, 0); run(30);                          // the keys: place 1, as it comes (its effects off)
+  assert.equal(e.web_test_hands() >> 8, 0, "the keys' effects are off");
+  e.web_test_track(1, 0);
+  // a track's note, plain; then through the track's own low-pass at its lowest: far quieter
+  e.web_test_track_fx(1, 0, FILTER, 0, 0, 0);
+  e.web_test_part_note(1, 84, 100); const plain = loud(150); e.web_test_part_note(1, 84, 0); run(4000);
+  e.web_test_track_fx(1, 1 << FILTER, FILTER, 0, 0, 0);
+  e.web_test_part_note(1, 84, 100); const dull = loud(150); e.web_test_part_note(1, 84, 0); run(4000);
+  assert.ok(plain > 0.005 && dull < plain / 3, `a track's own filter works on its notes (${plain.toFixed(4)} -> ${dull.toFixed(4)})`);
+  // the keys beside it are not in that filter: as loud with the track's filter on as without
+  e.web_test_track_fx(1, 0, FILTER, 0, 0, 0);
+  e.web_keys(1 << 26); const k0 = loud(150); e.web_keys(0); run(4000);
+  e.web_test_track_fx(1, 1 << FILTER, FILTER, 0, 0, 0);
+  e.web_test_part_note(1, 36, 100); run(3); e.web_test_part_note(1, 36, 0); run(4000);   // (the track has sounded with it)
+  e.web_keys(1 << 26); const k1 = loud(150); e.web_keys(0); run(4000);
+  assert.ok(Math.abs(k0 - k1) < 0.02 * k0, `the keys' notes do not pass through a track's filter (${k0.toFixed(4)} / ${k1.toFixed(4)})`);
+  // the reverb is shared, the share a part's own: a track with it on rings after its note; the same note with it off does not
+  e.web_test_track(2, 0);
+  e.web_test_track_fx(2, 0, REVERB, 1, 90, 100);
+  e.web_test_part_note(2, 72, 100); run(60); e.web_test_part_note(2, 72, 0); run(700); const dry = loud(200); run(6000);
+  e.web_test_track_fx(2, 1 << REVERB, REVERB, 1, 90, 100);
+  e.web_test_part_note(2, 72, 100); run(60); e.web_test_part_note(2, 72, 0); run(700); const wet = loud(200); run(6000);
+  assert.ok(wet > 4 * dry + 0.0002, `a track's share of the reverb rings on (${dry.toFixed(5)} -> ${wet.toFixed(5)})`);
+}
+// a rate a track: they keep one beat, so three steps of one take the time of four of another
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const boot = async (nor) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    e._initialize?.();
+    if (nor) new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).set(nor);
+    e.web_boot(); e.web_test_still(1);
+    return e;
+  };
+  const e = await boot();
+  const run = n => { for (let k = 0; k < n; k++) e.web_render(128); };
+  const tap = b => { e.web_buttons(1 << b); run(30); e.web_buttons(0); run(30); };
+  const key = k => { e.web_keys(1 << k); run(30); e.web_keys(0); run(30); };
+  const sx = bytes => { new Uint8Array(e.memory.buffer, e.web_sysex_buf(), 640).set(bytes); e.web_sysex(bytes.length); run(12); };
+  const reply = () => { const n = e.web_sysex_reply_n(); return [...new Uint8Array(e.memory.buffer, e.web_sysex_reply(), n)]; };
+  const HEAD = [0x7D, 0x6F, 0x72, 0x62], SEQ = 9, PLAY = 10, REC = 11, SAVE = 7, SELECT = 0, KNOB2 = 4;
+  // how many notes of a part start over n blocks (a part going from none sounding to some)
+  const starts = n => { const c = [0, 0, 0, 0, 0], was = [0, 0, 0, 0, 0]; for (let k = 0; k < n; k++) { e.web_render(128); for (let p = 0; p < 5; p++) { const l = e.web_test_part_live(p) > 0 ? 1 : 0; if (l && !was[p]) c[p]++; was[p] = l; } } return c; };
+  run(900);
+  e.web_midi(0xC0, 60, 0); run(30);                         // (a sound whose notes end when let go)
+  tap(SEQ); tap(REC); tap(REC); for (let k = 0; k < 16; k++) key(3); tap(REC);        // track 1: a note on every step, sixteenths
+  e.web_enc(SELECT, 1); run(30);
+  e.web_enc(KNOB2, 1); run(30);                             // track 2 in sixteenth triplets: RATE 1/16 -> 1/16T,
+  tap(REC); tap(REC); for (let k = 0; k < 24; k++) key(7); tap(REC);                  // a note on each of its 24 steps
+  sx([...HEAD, 9, 0x41]);
+  assert.equal((reply()[7] >> 1 & 7) - 1, 4, "track 2's rate is its own: 1/16T");
+  sx([...HEAD, 9, 1]);
+  assert.equal(reply()[6 + 96], 24, "in the one-bar loop it has 24 steps");
+  sx([...HEAD, 9, 0]);
+  assert.equal(reply()[6 + 96], 16, "beside track 1's 16");
+  sx([...HEAD, 9, 0x40]);
+  assert.equal((reply()[7] >> 1 & 7) - 1, 3, "track 1's stays 1/16");
+  tap(PLAY);
+  const m0 = e.web_test_midi_count();
+  run(1378);                                                // four seconds, eight beats at 120: 32 sixteenths and 48 triplet sixteenths,
+  const notes = (e.web_test_midi_count() - m0) / 2;         // each a note on and a note off over MIDI
+  assert.ok(Math.abs(notes - 80) <= 3, `eight beats: 32 steps of the one and 48 of the other (${notes} notes; 64 if both were sixteenths)`);
+  tap(PLAY); run(2000);
+  e.web_buttons(1 << SAVE); run(400); e.web_buttons(0); run(60);
+  const again = await boot(new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice());
+  for (let k = 0; k < 900; k++) again.web_render(128);
+  new Uint8Array(again.memory.buffer, again.web_sysex_buf(), 640).set([...HEAD, 9, 0x41]); again.web_sysex(6);
+  for (let k = 0; k < 12; k++) again.web_render(128);
+  const r2 = [...new Uint8Array(again.memory.buffer, again.web_sysex_reply(), again.web_sysex_reply_n())];
+  assert.equal((r2[7] >> 1 & 7) - 1, 4, "after a restart track 2 is in triplets still");
+}
+// a new instrument's first save, whatever it is, puts the whole store into the flash: nothing is left as the
+// erased flash is, to come back as sounds (it did: SAVE on SEQ wrote two pieces and the rest read back as 0xFF)
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orbit.wasm", import.meta.url));
+  const boot = async (nor) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    e._initialize?.();
+    e.web_nor_erase();                                      // (as the page and the instrument have it: erased, all 0xFF)
+    if (nor) new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).set(nor);
+    e.web_boot(); e.web_test_still(1);
+    for (let k = 0; k < 900; k++) e.web_render(128);
+    return e;
+  };
+  const name = (e, i) => { let s = ""; for (let k = 0; k < 10; k++) s += String.fromCharCode(e.web_test_name(i, k)); return s; };
+  const all = e => [0, 20, 40, 77, 127].map(i => name(e, i)).join("|");
+  const flash = e => new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice();
+  const run = (e, n) => { for (let k = 0; k < n; k++) e.web_render(128); };
+  const hold = (e, b, n) => { e.web_buttons(1 << b); run(e, n); e.web_buttons(0); run(e, 60); };
+  const SEQ = 9, SAVE = 7, HOME = 6, PRESETS = 2;
+  const fresh = await boot(), names = all(fresh);
+  assert.equal(fresh.web_flash_writes_count(), 0, "a new instrument: nothing stored yet");
+  hold(fresh, SEQ, 30); hold(fresh, SAVE, 400);             // its first save: on the SEQ page
+  const two = await boot(flash(fresh));
+  assert.equal(all(two), names, "after SAVE on SEQ and a restart every factory sound is as it was");
+  assert.equal(two.web_test_slot() >> 17, 0, "and none of your places holds anything");
+  for (let k = 0; k < 140; k++) { two.web_enc(PRESETS, 1); run(two, 6); }
+  assert.ok((two.web_test_slot() & 255) < 128, "PRESETS goes round the 128 factory sounds only");
+  const other = await boot();                               // its first save: a sound, on HOME
+  other.web_midi(0xC0, 30, 0); run(other, 30);
+  hold(other, HOME, 30); hold(other, SAVE, 400);
+  const three = await boot(flash(other));
+  assert.equal(all(three), names, "after a first SAVE of a sound and a restart, too");
+  assert.equal(three.web_test_slot() & 255, 30, "on the place that was saved (31)");
+  // a store left damaged by the earlier fault (places never written: 0xFF) is put right at the start
+  const bad = flash(other);
+  const at = 0x97000 + 30000;                               // somewhere in the sounds
+  bad.fill(0xFF, at, at + 8192);
+  const four = await boot(bad);
+  assert.equal(all(four), names, "a store with unwritten places: the factory's sounds are back");
+  assert.ok((four.web_test_slot() >> 17) <= 1, "and no place of yours is made up");
+}
+console.log("ok");

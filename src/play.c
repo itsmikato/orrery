@@ -1,0 +1,340 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* What plays the notes besides the keys: the clock, the arpeggiator and the sequencer. They run in the
+ * audio context, a block at a time (play_block, before the synth renders), so their timing does not depend
+ * on the main loop. The main loop sets the settings (single bytes) and, under hal_lock, the arpeggiator's
+ * keys; it writes the pattern being recorded a byte at a time.
+ *
+ * The sequencer is one loop, one to four bars long (play.bars), and four tracks in it. A
+ * track's rate is how finely it divides the loop: in a bar a sixteenth track has 16 steps, an eighth track 8, a
+ * sixteenth-triplet track 24. So the tracks always come round together. A track's pattern keeps its length in
+ * steps (pat.len): what the loop and its rate make it (seq_relen).
+ *
+ * The picked one (play.pattern) is the instrument in the
+ * hands: its notes sound with the keys' sound (part 0), whatever that is turned to. A track that has been
+ * left keeps the sound it had then (play.own, the synth's part 1 + track) and plays on with it. */
+#define ARP_KEYS 16
+#define SEQ_PATTERNS 16                   /* (the room a store has for them: the first SEQ_TRACKS are the tracks, the rest
+                                           * is left from when there were sixteen patterns to choose from, and kept empty) */
+#define SEQ_TRACKS 4                      /* the sequencer's tracks: they play together, each its own pattern */
+#define SEQ_STEPS 16                      /* a stored pattern's steps: a track's first sixteen */
+#define SEQ_LONG 128                      /* how many steps a track can have: four bars of thirty-seconds */
+#define SEQ_MORE 120                      /* its steps after the first sixteen: the room for them (five messages of 24) */
+enum { PM_OFF, PM_ARP, PM_SEQ };
+enum { AM_ORDER, AM_UP, AM_DOWN, AM_INCL, AM_EXCL, AM_RANDOM, AM_REPEAT, AM_COUNT };   /* (ORDER first: as entered) */
+/* a step: n notes. off: bit 0, the step is silenced; the bits above it, how many steps its notes last, less one
+ * (0: one step, as every note was once; STEP_LONG at most, so the byte stays under 128 for the messages) */
+typedef struct { uint8_t n, off, note[4]; } seq_step_t;
+#define STEP_LONG 64u
+#define step_off(st) ((st)->off & 1u)
+#define step_len(st) (((uint32_t)(st)->off >> 1) + 1u)
+typedef struct { seq_step_t step[SEQ_STEPS]; uint8_t len; } seq_pattern_t;
+
+static struct {
+    /* settings */
+    uint8_t mode;                         /* PM_* */
+    uint16_t tempo;                       /* beats a minute */
+    uint8_t swing;                        /* 50 (even) .. 75: the share of a pair of steps the first one takes */
+    uint8_t arp_mode, arp_oct, arp_rate, arp_gate;
+    uint8_t arp_stop;                     /* PLAY / STOP: the arpeggiator is stopped (its notes stay) */
+    uint8_t hold;                         /* 1 HOLD: the keys collect notes (below); 2 LOOP: the notes stay, the keys play */
+    uint8_t seq_gate, pattern, playing;   /* pattern: the track picked */
+    uint8_t trate[SEQ_TRACKS];            /* each track's rate (RATE_*): they keep one beat, each its own share of it */
+    uint8_t bars;                         /* the loop's length in bars: 1..4 */
+    uint8_t own;                          /* bit t: track t has a sound of its own (it was left: app.c) */
+    uint8_t mute;                         /* bit t: track t is silent */
+    int8_t shift;                         /* semitones on every note played here: the octave and TRANSP now. The
+                                           * arpeggiator's keys and the patterns hold notes without them, so
+                                           * OCT- / OCT+ and TRANSP move what is already playing */
+    /* the arpeggiator's notes, in the order pressed: the keys held down or, with HOLD, the notes collected */
+    uint8_t key[ARP_KEYS], nkeys;
+    /* running */
+    uint32_t pos_q8, len_q8;              /* samples into the step, the step's length */
+    uint32_t step;                        /* steps played since the start (the arpeggiator's) */
+    /* the sequencer: where the loop is, in SEQ_BEAT to a beat. One clock for all the tracks: a track's step is
+     * worked out from it, so whatever is changed while it plays (a rate, the tempo, the loop's length), they
+     * stay together. tstep: the step a track is playing + 1 (0: none yet) */
+    uint32_t lpos;
+    uint32_t tstep[SEQ_TRACKS];
+    uint8_t click;                        /* a tick on every beat while it plays (it is being recorded: app.c) */
+    uint8_t tskip[SEQ_TRACKS];            /* a step + 1 that is not to sound when it starts, once: its notes were
+                                           * just played into it by hand, a little early (0: none) */
+    uint32_t tleft[SEQ_TRACKS];           /* how long its notes sounding still last, on the loop's clock (0: let go) */
+    uint32_t rnd;
+    /* the notes the step started, a track each (to let go at its gate), and the part they sound in; the arpeggiator: track 0 */
+    uint8_t sounding[SEQ_TRACKS][4], nsound[SEQ_TRACKS], spart[SEQ_TRACKS];
+    uint8_t gate_done;
+    uint8_t now;                          /* for the screen: the sequencer's step playing, the arpeggiator's place */
+    seq_pattern_t pat[SEQ_PATTERNS];      /* the tracks: their first sixteen steps and their lengths (1..SEQ_LONG) */
+    seq_step_t more[SEQ_TRACKS][SEQ_MORE];   /* and their steps after those */
+} play;
+
+/* step i of track t */
+static seq_step_t *seq_step(uint32_t t, uint32_t i)
+{
+    t %= SEQ_TRACKS;
+    i %= SEQ_LONG;
+    return i < SEQ_STEPS ? &play.pat[t].step[i] : &play.more[t][i - SEQ_STEPS];
+}
+
+/* a step as a fraction of a beat: 1/4 1/8 1/8T 1/16 1/16T 1/32 */
+static const uint8_t RATE_NUM[6] = {1, 1, 1, 1, 1, 1}, RATE_DEN[6] = {1, 2, 3, 4, 6, 8};
+static const char *const N_RATE[] = {"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
+static const char *const N_BARS[] = {"1", "2", "3", "4"};     /* the loop's length in bars */
+
+/* the loop's clock counts SEQ_BEAT to a beat: AUDIO_BLOCK * tempo more every block, which is exact at every tempo;
+ * and every rate's step is a whole number of them */
+#define SEQ_BEAT (AUDIO_FS * 60u)
+
+/* every track's length in steps: the loop's beats (a bar is four) times its rate's steps a beat */
+static void seq_relen(void)
+{
+    uint32_t t, n;
+    if (play.bars < 1u || play.bars > 4u)
+        play.bars = 1;
+    for (t = 0; t < SEQ_TRACKS; t++) {
+        n = 4u * play.bars * RATE_DEN[play.trate[t] % 6u] / RATE_NUM[play.trate[t] % 6u];
+        play.pat[t].len = (uint8_t)(n < 1u ? 1u : n > SEQ_LONG ? SEQ_LONG : n);
+    }
+}
+static const char *const N_AMODE[] = {"ORDER", "UP", "DOWN", "INCL", "EXCL", "RAND", "RPT"};
+
+static void play_init(void)
+{
+    uint32_t i;
+    memset(&play, 0, sizeof play);
+    play.tempo = 120;
+    play.swing = 50;
+    play.arp_oct = 1;
+    play.arp_rate = 3;
+    for (i = 0; i < SEQ_TRACKS; i++)
+        play.trate[i] = 3;
+    play.bars = 1;
+    play.arp_gate = play.seq_gate = 50;
+    play.rnd = 0x1234567u;
+    for (i = 0; i < SEQ_PATTERNS; i++)
+        play.pat[i].len = SEQ_STEPS;
+    seq_relen();
+}
+
+static void play_release_track(uint32_t t)   /* a track's step's notes off (the arpeggiator: track 0) */
+{
+    uint32_t i;
+    for (i = 0; i < play.nsound[t]; i++) {
+        if (play.spart[t])
+            syn_event_part(play.spart[t], play.sounding[t][i], 0);
+        else
+            syn_event(play.sounding[t][i], 0);
+    }
+    play.nsound[t] = 0;
+    if (t < SEQ_TRACKS)
+        play.tleft[t] = 0;
+}
+static void play_release(void)            /* all of them */
+{
+    uint32_t t;
+    for (t = 0; t < SEQ_TRACKS; t++)
+        play_release_track(t);
+}
+
+static uint8_t play_shifted(uint32_t note)
+{
+    int32_t n = (int32_t)note + play.shift;
+    return (uint8_t)(n < 0 ? 0 : n > 127 ? 127 : n);
+}
+
+/* the main loop: another mode, or the transport: from the top, nothing left sounding */
+static void play_restart(void)
+{
+    uint32_t s = hal_lock();
+    play_release();
+    play.pos_q8 = play.len_q8 = 0;
+    play.step = 0;
+    play.lpos = 0;
+    memset(play.tstep, 0, sizeof play.tstep);
+    play.now = 0;
+    hal_unlock(s);
+}
+
+/* the arpeggiator's note for its n-th step: the keys in the mode's order, over the octaves */
+static uint32_t arp_note(uint32_t n, uint32_t *place)
+{
+    uint8_t k[ARP_KEYS];
+    uint32_t nk = play.nkeys, i, j, total, at, cyc;
+    memcpy(k, play.key, nk);
+    if (play.arp_mode != AM_ORDER)
+        for (i = 1; i < nk; i++)          /* by pitch */
+            for (j = i; j && k[j - 1] > k[j]; j--) {
+                uint8_t t = k[j];
+                k[j] = k[j - 1];
+                k[j - 1] = t;
+            }
+    total = nk * (play.arp_oct ? play.arp_oct : 1u);
+    switch (play.arp_mode) {
+    case AM_DOWN: at = total - 1u - n % total; break;
+    case AM_INCL: cyc = 2u * total; at = n % cyc; at = at < total ? at : cyc - 1u - at; break;
+    case AM_EXCL: cyc = total > 1u ? 2u * total - 2u : 1u; at = n % cyc; at = at < total ? at : cyc - at; break;
+    case AM_RANDOM: play.rnd = play.rnd * 1664525u + 1013904223u; at = (play.rnd >> 16) % total; break;
+    case AM_REPEAT: at = (n / 2u) % total; break;
+    default: at = n % total; break;
+    }
+    *place = at;
+    i = (uint32_t)k[at % nk] + 12u * (at / nk);
+    return i > 127u ? 127u : i;
+}
+
+/* the audio context: AUDIO_BLOCK samples on */
+static void play_block(void)
+{
+    uint32_t beat_q8, pair, on, t, i;
+    if (play.mode == PM_OFF || (play.mode == PM_SEQ && !play.playing) ||
+        (play.mode == PM_ARP && (!play.nkeys || play.arp_stop))) {
+        if (play.nsound[0] || play.nsound[1] || play.nsound[2] || play.nsound[3] || play.pos_q8 || play.step ||
+            play.lpos || play.tstep[0] || play.tstep[1] || play.tstep[2] || play.tstep[3]) {
+            play_release();
+            play.pos_q8 = play.len_q8 = 0;
+            play.step = 0;
+            play.lpos = 0;
+            memset(play.tstep, 0, sizeof play.tstep);
+        }
+        return;
+    }
+    beat_q8 = AUDIO_FS * 60u * 256u / play.tempo;
+    if (play.mode == PM_ARP) {
+        if (play.pos_q8 >= play.len_q8) { /* a step starts */
+            uint32_t place;
+            play.pos_q8 -= play.len_q8;
+            play_release_track(0);
+            pair = 2u * beat_q8 * RATE_NUM[play.arp_rate % 6u] / RATE_DEN[play.arp_rate % 6u];
+            on = pair * play.swing / 100u;    /* SWING: the first of two steps the longer */
+            play.len_q8 = play.step & 1u ? pair - on : on;
+            play.sounding[0][0] = play_shifted(arp_note(play.step, &place));
+            play.nsound[0] = 1;
+            play.spart[0] = 0;
+            play.now = (uint8_t)place;
+            syn_event(play.sounding[0][0], 100);
+            play.step++;
+            play.gate_done = 0;
+        }
+        play.pos_q8 += AUDIO_BLOCK * 256u;
+        if (!play.gate_done && play.pos_q8 >= play.len_q8 / 100u * play.arp_gate && play.arp_gate < 100u) {
+            play_release_track(0);
+            play.gate_done = 1;
+        }
+        return;
+    }
+    /* the sequencer: one clock, the loop's; every track's step read off it by the track's rate (three steps of
+     * one in the time of four of another), so they start together every time round */
+    {
+        uint32_t loop = 4u * (play.bars >= 1u && play.bars <= 4u ? play.bars : 1u) * SEQ_BEAT;
+        if (play.lpos >= loop)            /* (the loop made shorter while it played) */
+            play.lpos %= loop;
+        if (play.click && play.lpos % SEQ_BEAT < AUDIO_BLOCK * play.tempo)   /* a beat starts in this block */
+            syn_click(play.lpos / SEQ_BEAT % 4u == 0u);
+        for (t = 0; t < SEQ_TRACKS; t++) {
+            const seq_pattern_t *pt = &play.pat[t];
+            uint32_t len = pt->len ? pt->len : 1u, k, w, s;
+            pair = 2u * SEQ_BEAT * RATE_NUM[play.trate[t] % 6u] / RATE_DEN[play.trate[t] % 6u];
+            on = pair / 100u * play.swing;    /* SWING: the first of two steps the longer */
+            k = play.lpos / pair;
+            w = play.lpos - k * pair;
+            s = (2u * k + (w >= on)) % len;
+            if (play.tstep[t] != s + 1u) {    /* its step starts */
+                const seq_step_t *st = seq_step(t, s);
+                /* the picked track, and one never left, sound as the keys do; the others in the sound they kept */
+                uint32_t part = t != play.pattern && ((play.own >> t) & 1u) ? 1u + t : 0u;
+                if (play.tskip[t] == s + 1u) {
+                    play.tskip[t] = 0;    /* (played by hand a moment ago: it is sounding under the keys) */
+                    play_release_track(t);
+                } else if (st->n && !step_off(st) && !((play.mute >> t) & 1u)) {
+                    /* its notes: what the track was sounding ends here. They last their steps' time (two steps:
+                     * a pair, whatever SWING makes of each), of that GATE's share */
+                    uint32_t l = step_len(st), time = l / 2u * pair + (l & 1u ? (s & 1u ? pair - on : on) : 0u);
+                    play.tskip[t] = 0;
+                    play_release_track(t);
+                    play.spart[t] = (uint8_t)part;
+                    play.tleft[t] = time / 100u * play.seq_gate;
+                    if (!play.tleft[t])
+                        play.tleft[t] = 1;
+                    for (i = 0; i < st->n && i < 4u; i++) {
+                        play.sounding[t][i] = play_shifted(st->note[i]);
+                        if (part)
+                            syn_event_part(part, play.sounding[t][i], 100);
+                        else
+                            syn_event(play.sounding[t][i], 100);
+                    }
+                    play.nsound[t] = (uint8_t)(st->n > 4u ? 4u : st->n);
+                }
+                play.tstep[t] = s + 1u;
+            }
+            if (t == play.pattern)
+                play.now = (uint8_t)s;
+            if (play.tleft[t]) {              /* (an empty step leaves a long note sounding) */
+                if (play.tleft[t] > AUDIO_BLOCK * play.tempo) {
+                    play.tleft[t] -= AUDIO_BLOCK * play.tempo;
+                } else {
+                    play.tleft[t] = 0;
+                    play_release_track(t);
+                }
+            }
+        }
+        play.lpos += AUDIO_BLOCK * play.tempo;
+        if (play.lpos >= loop)
+            play.lpos -= loop;
+    }
+}
+
+/* the main loop, recording while the loop plays: the step of track t a note played now belongs in: the one
+ * playing or, from its half on, the next one. That one is then not sounded when it starts: the key is */
+static uint32_t seq_live_step(uint32_t t)
+{
+    uint32_t lock = hal_lock(), len, pair, on, k, w, s;
+    t %= SEQ_TRACKS;
+    len = play.pat[t].len ? play.pat[t].len : 1u;
+    pair = 2u * SEQ_BEAT * RATE_NUM[play.trate[t] % 6u] / RATE_DEN[play.trate[t] % 6u];
+    on = pair / 100u * play.swing;
+    k = play.lpos / pair;
+    w = play.lpos - k * pair;
+    s = (2u * k + (w >= on)) % len;
+    if (w >= on ? 2u * (w - on) >= pair - on : 2u * w >= on) {
+        s = (s + 1u) % len;
+        play.tskip[t] = (uint8_t)(s + 1u);
+    }
+    hal_unlock(lock);
+    return s;
+}
+
+/* the main loop: how many steps of track t a note lasts that was held from `from` to now on the loop's clock, so
+ * that with GATE as it is it sounds as long as it was held */
+static uint32_t seq_held_steps(uint32_t t, uint32_t from)
+{
+    uint32_t loop = 4u * (play.bars >= 1u && play.bars <= 4u ? play.bars : 1u) * SEQ_BEAT, now = play.lpos, held, sounds, l;
+    t %= SEQ_TRACKS;
+    held = now >= from ? now - from : now + loop - from;
+    sounds = SEQ_BEAT * RATE_NUM[play.trate[t] % 6u] / RATE_DEN[play.trate[t] % 6u] / 100u * (play.seq_gate ? play.seq_gate : 1u);   /* of one step */
+    l = (held + sounds / 2u) / sounds;
+    if (l > play.pat[t].len)
+        l = play.pat[t].len;
+    return l < 1u ? 1u : l > STEP_LONG ? STEP_LONG : l;
+}
+
+/* the main loop: a key (note) down or up while the arpeggiator is on. Without HOLD the notes are the keys
+ * held. With HOLD the keys collect: a key pressed adds its note at the end, pressed again takes it out, and
+ * letting go does nothing */
+static void play_arp_key(uint32_t note, int down)
+{
+    uint32_t s = hal_lock(), i, k = 0;
+    int in = 0;
+    for (i = 0; i < play.nkeys; i++)
+        in |= play.key[i] == note;
+    if (down && !in) {                    /* a new note: at the end */
+        if (play.nkeys < ARP_KEYS)
+            play.key[play.nkeys++] = (uint8_t)note;
+    } else if (play.hold ? down : !down) {   /* HOLD: a key pressed again takes its note out; else: the key let go */
+        /* (LOOP never comes here: its keys play, app.c) */
+        for (i = 0; i < play.nkeys; i++)
+            if (play.key[i] != note)
+                play.key[k++] = play.key[i];
+        play.nkeys = (uint8_t)k;
+    }
+    hal_unlock(s);
+}
