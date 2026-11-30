@@ -7,5 +7,6 @@
   "play": "https://itsmikato.github.io/orbit/index.html",
   "image": "docs/card.png",
   "color": "#4C9BFF",
-  "sounds": "licensed: M-VAVE's FM-1 V15 factory bank as published in m-vave/fm1_open, Apache-2.0"
+  "sounds": "licensed: M-VAVE's FM-1 V15 factory bank as published in m-vave/fm1_open, Apache-2.0",
+  "verify": "hub-9cf071c0"
 }
