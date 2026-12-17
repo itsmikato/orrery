@@ -151,6 +151,13 @@ Needs, besides the above: Docker (the JieLi toolchain is Linux x86-64), the JieL
 Felucca's `BUILDING.md` describes, and a Felucca checkout built once (its hardware layer `firmware/bsp` and its
 update loader `build/loader/ota.bin` are used).
 
+GitHub builds the package from this source too and signs it. To check that a released `orrery.fwsc` (1.1.0 or later)
+is what the source gives:
+
+```
+gh attestation verify orrery.fwsc --repo itsmikato/orrery --signer-workflow zvenson/fm1-build/.github/workflows/build.yml
+```
+
 What is known and what is not:
 
 - Built and checked without a device: the image fits (about 101 KB of 581 KB flash, 296 KB of 432 KB RAM), starts
