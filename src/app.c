@@ -2,8 +2,8 @@
 /* The firmware's one loop: read the panel, play, draw. One FM sound. The screen is three fixed zones:
  *   top     the four values of KNOB 1..4, left to right, each in its knob's colour
  *   middle  the page's picture
- *   bottom  the page's name (left), the sound's number and name (right)
- * A page is a row of PAGES: its name, its button, its four values, its picture. A value is a row of VALUES:
+ *   bottom  what just happened (left: SAVED, PLAY), the sound's number and name (right)
+ * A page is a row of PAGES: its button, its four values, its picture. A value is a row of VALUES:
  * its label and range; val_get / val_set say where it lives.
  *   HOME  TONE FEED ATTACK RELEASE     the sound as a whole
  *   EDIT  RATIO FINE LEVEL DETUNE      the operator SELECT picks
@@ -72,16 +72,16 @@ static const struct { const char *name, *tag, *label[3]; const char *const *type
 };
 static void draw_arp(void);
 static void draw_seq(void);
-typedef struct { const char *name; uint8_t button; uint8_t value[4]; void (*picture)(void); } page_t;
+typedef struct { uint8_t button; uint8_t value[4]; void (*picture)(void); } page_t;
 static const page_t PAGES[NPAGES] = {
-    {"HOME", B_HOME, {V_TONE, V_FEED, V_ATTACK, V_RELEASE}, draw_sound},
-    {"EDIT", B_EDIT, {V_RATIO, V_FINE, V_LEVEL, V_DETUNE}, draw_sound},
-    {"ENV", B_ENV, {V_OATK, V_ODEC, V_OSUS, V_OREL}, draw_env},
-    {"LFO", B_LFO, {V_LRATE, V_LSHAPE, V_LPITCH, V_LLEVEL}, draw_lfo},
-    {"FX", B_FX, {V_FX1, V_FX2, V_FX3, V_NONE}, draw_fx},
-    {"ARP", B_ARP, {V_AMODE, V_AOCT, V_ARATE, V_AGATE}, draw_arp},
-    {"SEQ", B_SEQ, {V_SPAT, V_SRATE, V_SGATE, V_SLEN}, draw_seq},
-    {"GLO", B_GLO, {V_TEMPO, V_SWING, V_GLIDE, V_TRANS}, draw_glo},
+    {B_HOME, {V_TONE, V_FEED, V_ATTACK, V_RELEASE}, draw_sound},
+    {B_EDIT, {V_RATIO, V_FINE, V_LEVEL, V_DETUNE}, draw_sound},
+    {B_ENV, {V_OATK, V_ODEC, V_OSUS, V_OREL}, draw_env},
+    {B_LFO, {V_LRATE, V_LSHAPE, V_LPITCH, V_LLEVEL}, draw_lfo},
+    {B_FX, {V_FX1, V_FX2, V_FX3, V_NONE}, draw_fx},
+    {B_ARP, {V_AMODE, V_AOCT, V_ARATE, V_AGATE}, draw_arp},
+    {B_SEQ, {V_SPAT, V_SRATE, V_SGATE, V_SLEN}, draw_seq},
+    {B_GLO, {V_TEMPO, V_SWING, V_GLIDE, V_TRANS}, draw_glo},
 };
 
 /* what is kept while the instrument is off: the instrument's settings, the patterns, and 256 places for
@@ -170,12 +170,14 @@ static struct {
     uint32_t hot_until;                   /* turned: its value and its part of the picture stand out */
     uint8_t still;                        /* (the tests) what moves by itself stands still: the moon, the drift */
     uint32_t touched;                     /* when the panel was last touched (ms) */
-    int32_t drift;                        /* HOME, untouched for a while: how far round the operators have drifted (a phase) */
+    uint32_t sounded;                     /* when a note was last on (ms; looked at once a frame) */
+    int32_t swing, push;                  /* the operators on their orbits: how far ALGORITHM has pushed them, and how fast they go */
     uint8_t battery, usb_power;           /* 0 .. 3; a computer powers it */
     uint32_t low_until;                   /* the battery just ran low: said in the picture's place until then (ms) */
     uint32_t boot_until;                  /* the start-up screen until then (ms); a key or a button ends it */
     uint32_t mode_t0;                     /* ARP or SEQ: when it went down (0: up, 1: done) */
     uint32_t fx_t0;                       /* FX: the same */
+    uint32_t draw_ms, draws;              /* drawing: ms in all, frames */
     uint32_t boot_ms;                     /* when it was switched on */
     uint8_t reset_watch;                  /* SAVE has been down since then: held 1.5 s, the factory's sounds come back */
     uint32_t note_until;                  /* a word in the footer until then (ms): */
@@ -196,7 +198,7 @@ static struct {
     uint8_t key_live[NKEYS];              /* that key plays its note itself (not the arpeggiator's) */
     uint32_t keys;
     uint32_t buttons;
-    uint32_t frame;
+    uint32_t drawn;                       /* when the last frame was begun (ms) */
 } app;
 
 static int32_t clampi(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -775,6 +777,16 @@ static int store_migrate(void)
     return store_put(0, sizeof store);
 }
 
+/* the operators' orbits (draw_sound): how wide, the tilt; the middle's height; how far all have gone round; which one draws the line */
+static struct { int32_t a[6], b[6], cy; uint32_t tilt, t, turn; uint8_t first[6], home; } orb;
+#define ORBIT_PUSH 0x05000000             /* a click of ALGORITHM: 7 degrees in the first frame */
+/* a new sound: its operators open out from the middle, coming round from that side */
+static void orbits_enter(int32_t side)
+{
+    orb.turn = (uint32_t)(side * 0x2AAAAAAA);
+    app.swing = app.push = 0;
+}
+
 /* A channel message over USB-MIDI, any channel: notes with their velocity; program change picks a sound, place
  * bank * 128 + program + 1, the bank from bank select (CC 0 and CC 32 added: 0 the places 1..128, 1 the places
  * 129..256, kept until the next one). An empty place, a bank there is none of, SAVE held: the sound stays.
@@ -798,7 +810,7 @@ static void app_midi(uint32_t status, uint32_t d1, uint32_t d2)
             return;
         if (!app.still) {                 /* it arrives as with PRESETS, from the side its number lies on */
             app.pre_t0 = hal_ms() | 1u;
-            app.drift = v > app.voice ? -0x2AAAAAAA : 0x2AAAAAAA;
+            orbits_enter(v > app.voice ? -1 : 1);
         }
         app_load(v);
     }
@@ -1067,6 +1079,20 @@ static void app_sysex(const uint8_t *p, uint32_t n)
             r[0] = 0x7D; r[1] = 'o'; r[2] = 'r'; r[3] = 'b'; r[4] = 0x7D;
             r[5] = p[5];
             for (q = 0; q < 6u; q++) {
+                r[6 + 3 * q] = (uint8_t)(v[q] >> 14 & 127u);
+                r[7 + 3 * q] = (uint8_t)(v[q] >> 7 & 127u);
+                r[8 + 3 * q] = (uint8_t)(v[q] & 127u);
+            }
+            hal_sysex_out(r, sizeof r);
+            break;
+        }
+        if (n == 6u && p[5] == 0x72u) {   /* drawing since the last time this was asked: frames, ms in all */
+            uint8_t r[6 + 2 * 3];
+            uint32_t v[2] = {app.draws, app.draw_ms}, q;
+            app.draws = app.draw_ms = 0;
+            r[0] = 0x7D; r[1] = 'o'; r[2] = 'r'; r[3] = 'b'; r[4] = 0x7D;
+            r[5] = p[5];
+            for (q = 0; q < 2u; q++) {
                 r[6 + 3 * q] = (uint8_t)(v[q] >> 14 & 127u);
                 r[7 + 3 * q] = (uint8_t)(v[q] >> 7 & 127u);
                 r[8 + 3 * q] = (uint8_t)(v[q] & 127u);
@@ -1792,16 +1818,14 @@ static void app_input(void)
         hal_midi_out(0xC0u, app.voice & 127u, 0);
         if (!app.still) {                 /* the new sound arrives: its operators open out from the middle, swinging in */
             app.pre_t0 = hal_ms() | 1u;   /* the way the knob went, and its number stands in the ring for a moment */
-            app.drift = in.enc[EN_PRESET] > 0 ? -0x2AAAAAAA : 0x2AAAAAAA;
+            orbits_enter(in.enc[EN_PRESET] > 0 ? -1 : 1);
         }
     }
     if (in.enc[EN_ALGO]) {
         app.base[FP_ALG] = (uint8_t)(((app.base[FP_ALG] & 31u) + (in.enc[EN_ALGO] > 0 ? 1u : 31u)) % 32u);   /* round: 32 is next to 1 */
         app.alg_until = hal_ms() + 1000u;
-        if (!app.still) {                 /* the operators swing round by a place into the new wiring, the way the knob went */
-            int32_t d = app.drift / 4 + (in.enc[EN_ALGO] > 0 ? -0x0AAAAAAA : 0x0AAAAAAA);   /* (a quarter of the phase: no overflow) */
-            app.drift = clampi(d, -0x15555555, 0x15555555) * 4;
-        }
+        if (!app.still)                   /* the operators are pushed along their orbits, the way the knob went, and swing back */
+            app.push = clampi(app.push + (in.enc[EN_ALGO] > 0 ? ORBIT_PUSH : -ORBIT_PUSH), -3 * ORBIT_PUSH, 3 * ORBIT_PUSH);
         changed = 1;
     }
     for (k = 0; k < 4u; k++)
@@ -1842,6 +1866,16 @@ static void draw_value(uint32_t c, uint32_t id)
     at = hi > d->lo ? clampi((v - d->lo) * gw / (hi - d->lo), 0, gw) : gw;
     val_text(id, b);
     int32_t th = hot(c) ? 5 : 3;
+    if (app.page == PG_HOME) {            /* a thin strip, the picture has the rest: the number in place of the name while turned */
+        int said = app.hot == c && (int32_t)(app.hot_until + 500u - hal_ms()) > 0;
+        g_rect(x, 5, gw, 1, C_DARK);
+        if (d->sign)
+            g_rect(x + (at < mid ? at : mid), 4, (at < mid ? mid - at : at - mid) + 1, 3, col);
+        else
+            g_rect(x, 4, at + 1, 3, col);
+        g_text(x, 12, said ? &font_m : &font_s, said ? b : label, said ? col : C_GREY);
+        return;
+    }
     g_text(x, Y_LABEL, &font_s, label, hot(c) ? C_WHITE : C_GREY);
     if (g_text_w(&font_m, b) > 46)        /* a long name: smaller, so it stays in its column */
         g_text(x, Y_VALUE + 4, &font_s, b, col);
@@ -1867,14 +1901,14 @@ static void draw_op_title(void)
     g_text_r(232, 62, &font_s, b + (op_bytes(app.base, app.op)[FP_MODE] != 0), C_GREY);
 }
 
-/* the picture of the sound: the output wrapped round a circle in the middle (silence: a plain circle), the
- * six operators round it, OP 1 top left and on clockwise. A ring as wide as the operator's level: a carrier
+/* the picture of the sound: the output wrapped round a circle in the middle (silence: a plain
+ * circle), the six operators round it on their orbits (orbits), OP 1 top left and on clockwise. A ring as wide as the operator's level: a carrier
  * white and tied to the centre, a modulator blue and tied to what it modulates, a silent one dark, the
  * operator that feeds itself with a green moon going round it (FEED: faster and closer the more). Inside each ring a dot that follows the operator's
  * envelope while notes sound. HOME: TONE's modulators are the blue rings; ATTACK and RELEASE are seen in how
  * the ring in the middle starts and stops moving (below). EDIT: the picked operator has a dial of its own: LEVEL white, DETUNE an orange mark. */
-#define PIC_R 30                          /* the centre circle at rest */
-#define PIC_AMP 13                        /* the wave's reach in and out of it */
+#define PIC_R 16                          /* the ring in the middle, at rest: small, the ties go past it */
+#define PIC_AMP 9                         /* the wave's reach in and out of it */
 #define PIC_PTS 120u
 /* An operator's outline with its frequency in it: as many waves round it as it turns for one turn of an
  * operator at ratio 1, in hundredths (RATIO and FINE together: 300 is three lobes). A whole number closes; any
@@ -1925,6 +1959,75 @@ static void draw_body_fill(int32_t cx, int32_t cy, int32_t r, int32_t rf, uint32
     }
 }
 
+/* an operator's frequency, in hundredths of the note's: RATIO x (1 + FINE / 100), as the synth has it (RATIO 0 is a half) */
+static uint32_t op_freq100(const uint8_t *o)
+{
+    return ((o[FP_FC] & 31u) ? (o[FP_FC] & 31u) * 100u : 50u) * (100u + o[FP_FF] % 100u) / 100u;
+}
+
+/* The orbits: each sound its own. An operator's orbit says its frequency: the lowest goes round close to the
+ * middle, the highest far out, and operators of the same frequency (nearly: 3 %) share one. A fixed frequency is
+ * the outermost. The plane they lie in is tilted, by the algorithm. All of it glides when a value is turned.
+ * HOME's values are a thin strip: the orbits are higher there, and the operators larger */
+#define GLIDE 200u
+static int32_t glide_to(int32_t v, int32_t to, uint32_t dt)   /* a sixth of the way a frame; GLIDE: there */
+{
+    int32_t d = to - v;
+    return dt >= GLIDE || (d > -(int32_t)GLIDE && d < (int32_t)GLIDE) ? to : v + d / (int32_t)GLIDE * (int32_t)dt;
+}
+static void orbits(uint8_t *p, uint32_t alg, int jump)
+{
+    uint32_t key[6], dist[6], n = 0, i, j, r, dt = hal_ms() - orb.t, home = app.page == PG_HOME;
+    int32_t b0 = home ? 50 : 44, b1 = home ? 76 : 66, a0 = home ? 58 : 56, a1 = home ? 96 : 104;   /* the innermost and the outermost */
+    int32_t tilt = 0x0C000000 - (int32_t)(alg * 5u % 9u * 0x03000000u);   /* (neighbours in the list lie well apart) */
+    orb.t = hal_ms();
+    dt = app.still || dt > 500u || orb.home != home ? GLIDE : dt > 64u ? 64u : dt;   /* (not drawn lately: at once) */
+    orb.home = (uint8_t)home;
+    orb.cy = home ? 121 : PIC_CY;
+    if (jump)
+        dt = GLIDE;                       /* (a new sound's orbits open out from the middle) */
+    for (i = 0; i < 6u; i++) {
+        const uint8_t *o = op_bytes(p, i);
+        key[i] = o[FP_MODE] ? 1000000u : op_freq100(o);
+        for (j = 0; j < n && (key[i] > dist[j] ? key[i] - dist[j] : dist[j] - key[i]) * 100u > 3u * dist[j]; j++)
+            ;
+        orb.first[i] = j == n;
+        if (j == n)
+            dist[n++] = key[i];
+        key[i] = dist[j];
+    }
+    for (i = 0; i < 6u; i++) {
+        for (r = 0, j = 0; j < n; j++)
+            r += dist[j] < key[i];
+        orb.a[i] = glide_to(orb.a[i], (n < 2u ? 80 : a0 + (a1 - a0) * (int32_t)r / (int32_t)(n - 1u)) * 256, dt);
+        orb.b[i] = glide_to(orb.b[i], (n < 2u ? (b0 + b1) / 2 : b0 + (b1 - b0) * (int32_t)r / (int32_t)(n - 1u)) * 256, dt);
+    }
+    orb.tilt = (uint32_t)glide_to((int32_t)orb.tilt, tilt, dt);
+}
+/* a frame on: the push of ALGORITHM swings out and back, without a jump; left alone they go round, all at one
+ * speed, so that none runs into another, and at a touch back to their places, the shorter way */
+static void orbits_turn(int alone)
+{
+    app.swing = (int32_t)((uint32_t)app.swing + (uint32_t)app.push);   /* (turned on and on they go all the way round) */
+    app.push = clampi(app.push / 4 * 3 - app.swing / 24, -3 * ORBIT_PUSH, 3 * ORBIT_PUSH);
+    if (app.swing / 64 > -0x8000 && app.swing / 64 < 0x8000 && app.push / 64 > -0x8000 && app.push / 64 < 0x8000)
+        app.swing = app.push = 0;
+    if (alone)
+        orb.turn += 0x00280000u;              /* (a turn in about 55 s) */
+    else
+        orb.turn -= (uint32_t)((int32_t)orb.turn / 6);
+}
+/* a place on operator i's orbit: the phase from the top, clockwise; in: how far the sound has arrived (0..256) */
+static void orbit_at(uint32_t i, uint32_t ph, int32_t in, int32_t *x, int32_t *y)
+{
+    int32_t u = g_sin(ph) * (orb.a[i] * in / 4096) / 32768, v = -(g_sin(ph + 0x40000000u) * (orb.b[i] * in / 4096) / 32768);
+    int32_t c = g_sin(orb.tilt + 0x40000000u), s = g_sin(orb.tilt);
+    *x = PIC_CX + (u * (c / 16) - v * (s / 16)) / 32768;   /* (u, v: sixteenths of a pixel) */
+    *y = orb.cy + (u * (s / 16) + v * (c / 16)) / 32768;
+}
+
+/* HOME and EDIT: the sound as a solar system. The operators go round the ring, each on the orbit of its frequency,
+ * as large as it is loud: white the ones that are heard, blue the ones that shape them */
 static void draw_sound(void)
 {
     static uint32_t roll[6], beat[6], roll_t;   /* EDIT: how far each operator's waves have rolled (FINE), its second outline is out (DETUNE) */
@@ -1939,17 +2042,23 @@ static void draw_sound(void)
     if (since > 900)
         app.pre_t0 = 0;
 
+    orbits(p, alg, in < 256);
+    for (i = 0; i < 6u; i++)
+        for (j = 0; orb.first[i] && j <= 60u; j++) {
+            orbit_at(i, j * 71582788u, in, &x, &y);
+            if (j)
+                g_line(px, py, x, y, C_ORBIT);
+            px = x;
+            py = y;
+        }
     roll_t = hal_ms();
     for (i = 0; i < 6u; i++) {            /* the ties first: the discs drawn after cut them off */
         int32_t lvl = op_bytes(p, i)[FP_OL];
         if (!((car >> i) & 1u))
             lvl = clampi(lvl + app.tone / 2, 0, 99);   /* (TONE moves the modulators: shown roughly) */
-        {                                 /* on an oval, OP 1 top left; HOME left alone: they drift round it */
-            uint32_t ph = (uint32_t)(i * 0x2AAAAAAAu - 0x15555555u) + (uint32_t)app.drift;
-            sx[i] = PIC_CX + g_sin(ph) * 94 / 32768 * (116 + in * 140 / 256) / 256;
-            sy[i] = PIC_CY - g_sin(ph + 0x40000000u) * 58 / 32768 * (116 + in * 140 / 256) / 256;
-        }
-        rad[i] = 3 + lvl * lvl * 11 / 9801;   /* 3 .. 14 px, by the square: the top of the range is where it is heard */
+        /* OP 1 top left, the others after it; HOME left alone: they go round */
+        orbit_at(i, (uint32_t)(i * 0x2AAAAAAAu - 0x15555555u) + orb.turn + (uint32_t)app.swing, in, &sx[i], &sy[i]);
+        rad[i] = 2 + lvl * lvl / 99 * lvl * (orb.home ? 16 : 12) / 9801;   /* 2 .. 14 px (HOME: 18), by the cube: the top of the range is where it is heard */
         rad[i] = 2 + (rad[i] - 2) * in / 256;
     }
     for (i = 0; i < 6u; i++)
@@ -1958,8 +2067,8 @@ static void draw_sound(void)
                 g_line(sx[j], sy[j], sx[i], sy[i], C_TIE);
     for (i = 0; i < 6u; i++)
         if ((car >> i) & 1u)
-            g_line(sx[i], sy[i], PIC_CX, PIC_CY, C_DARK);
-    g_disc(PIC_CX, PIC_CY, PIC_R + PIC_AMP + 4, C_BLACK);
+            g_line(sx[i], sy[i], PIC_CX, orb.cy, C_DARK);
+    g_disc(PIC_CX, orb.cy, PIC_R + 4, C_BLACK);   /* (its waves may reach over the ties) */
     for (i = 0; i < 6u; i++) {
         int off = (app.op_off >> i) & 1u, silent = off || !op_bytes(p, i)[FP_OL];
         uint16_t c = silent ? C_DARK : ((car >> i) & 1u) ? C_WHITE : C_BLUE;
@@ -1969,8 +2078,7 @@ static void draw_sound(void)
             rad[i] += 3;
         {                                 /* EDIT: the operators in the shape of their frequencies */
             const uint8_t *o = op_bytes(p, i);
-            /* RATIO x (1 + FINE / 100), as the synth has it, in hundredths (RATIO 0 is a half) */
-            uint32_t freq100 = ((o[FP_FC] & 31u) ? (o[FP_FC] & 31u) * 100u : 50u) * (100u + o[FP_FF] % 100u) / 100u;
+            uint32_t freq100 = op_freq100(o);
             int32_t off100 = (int32_t)(freq100 % 100u), edit = app.page == PG_EDIT, shaped = !o[FP_MODE] && freq100 != 100u && rad[i] >= 5;
             if (freq100 < 100u)
                 off100 -= 50;             /* (below 1 the half is the one that fits: an octave down) */
@@ -2047,7 +2155,7 @@ static void draw_sound(void)
     /* The ring moves as much as the sound is loud, not as much as fits: its waves are measured against the
      * loudest the sound has lately been (a ceiling that sinks slowly). So a slow ATTACK is seen: a note hit
      * makes the ring wavy little by little; and the RELEASE: with the keys up the waves hold on as long as
-     * the sound does, in orange, RELEASE's colour, and calm down into the plain circle. */
+     * the sound does, in orange, RELEASE's colour, and calm down into a circle. */
     {
         static int32_t ceiling = 3000;
         uint16_t c = !syn.any_held && peak > 900 ? KNOB_COL[3] : KNOB_COL[2];
@@ -2061,7 +2169,7 @@ static void draw_sound(void)
             int32_t a = snap[trig + 2u * k] * PIC_AMP / ceiling;
             if (edge < 8u)
                 a = a * (int32_t)edge / 8;
-            g_polar(PIC_CX, PIC_CY, PIC_R + a, (0xFFFFFFFFu / PIC_PTS) * k, &x, &y);
+            g_polar(PIC_CX, orb.cy, PIC_R + a, (0xFFFFFFFFu / PIC_PTS) * k, &x, &y);
             if (!i) {
                 fx = x;
                 fy = y;
@@ -2080,7 +2188,7 @@ static void draw_sound(void)
     if (since < 800) {                    /* the place's number in the ring while the sound arrives, then fading */
         char nb[8];
         g_int(nb, (int32_t)app.voice + 1);
-        g_text_mid(PIC_CX + 1, PIC_CY, &font_m, nb, since < 550 ? C_WHITE : since < 680 ? C_GREY : C_DARK);   /* (the ring is 2 px thick, to the right) */
+        g_text_mid(PIC_CX + 1, orb.cy, app.voice < 99u ? &font_m : &font_s, nb, since < 550 ? C_WHITE : since < 680 ? C_GREY : C_DARK);   /* (the ring is 2 px thick, to the right) */
     }
     if (app.page == PG_EDIT)
         draw_op_title();
@@ -2719,10 +2827,9 @@ static void app_draw(void)
     char b[24], *s;
     uint32_t i;
     g_clear(C_BLACK);
-    if (app.page == PG_HOME && hal_ms() - app.touched > 20000u && !(play.nsound[0] | play.nsound[1] | play.nsound[2] | play.nsound[3]) && !app.still)   /* 20 s alone: a slow turn */
-        app.drift += 0x00280000;
-    else
-        app.drift -= app.drift / 5;       /* back to their places: after a touch, or after ALGORITHM swung them */
+    if (syn.any_held || (play.nsound[0] | play.nsound[1] | play.nsound[2] | play.nsound[3]))
+        app.sounded = hal_ms();
+    orbits_turn(app.page == PG_HOME && hal_ms() - app.touched > 20000u && hal_ms() - app.sounded > 20000u && !app.still);   /* 20 s alone and without a note: they go round, slowly */
     if ((int32_t)(app.boot_until - hal_ms()) > 0) {
         draw_splash(1000u - (app.boot_until - hal_ms()) * 1000u / SPLASH_MS);
         hal_present(fb);
@@ -2768,20 +2875,21 @@ static void app_draw(void)
     if (app.say_at && hal_ms() - app.say_at < 750u && !app.still) {   /* a state just changed by hand: large, for a moment */
         const font_t *f = g_text_w(&font_l, app.say) <= 208 ? &font_l : &font_m;   /* (a long one: the middle size) */
         int32_t tw = g_text_w(f, app.say);
-        g_rect(PIC_CX - tw / 2 - 8, PIC_CY - 20, tw + 16, 42, C_BLACK);
-        g_text(PIC_CX - tw / 2, f == &font_l ? PIC_CY - 13 : PIC_CY - 6, f, app.say, app.say_col);
+        int32_t cy = app.page == PG_HOME ? orb.cy : PIC_CY;   /* (over the ring, wherever it is) */
+        g_rect(PIC_CX - tw / 2 - 8, cy - 20, tw + 16, 42, C_BLACK);
+        g_text(PIC_CX - tw / 2, f == &font_l ? cy - 13 : cy - 6, f, app.say, app.say_col);
     }
-    if (app.page == PG_SEQ && (int32_t)(app.seq_saved_until - hal_ms()) > 0) {   /* in place of the page's name, for a moment */
+    if (app.page == PG_SEQ && (int32_t)(app.seq_saved_until - hal_ms()) > 0) {   /* for a moment */
         g_text(8, Y_FOOT, &font_s, "SEQUENCE SAVED", C_GREEN);
         goto right;
     }
-    i = (uint32_t)g_text(8, Y_FOOT, &font_s, PAGES[app.page].name, C_GREY);
+    i = 8;                                /* (which page it is, its picture and its button's light say) */
     if ((int32_t)(app.saved_until - hal_ms()) > 0)
-        i = (uint32_t)g_text((int32_t)i + 8, Y_FOOT, &font_s, "SAVED", C_GREEN);
+        i = (uint32_t)g_text((int32_t)i, Y_FOOT, &font_s, "SAVED", C_GREEN) + 8u;
     if (app.note && (int32_t)(app.note_until - hal_ms()) > 0)
-        i = (uint32_t)g_text((int32_t)i + 8, Y_FOOT, &font_s, app.note, C_ORANGE);
+        i = (uint32_t)g_text((int32_t)i, Y_FOOT, &font_s, app.note, C_ORANGE) + 8u;
     if (app.page == PG_SEQ && play.playing)
-        g_text((int32_t)i + 8, Y_FOOT, &font_s, "PLAY", C_WHITE);
+        g_text((int32_t)i, Y_FOOT, &font_s, "PLAY", C_WHITE);
 right:
     g_int(b, (int32_t)app.voice + 1);     /* "12 syn pad 3": the number grey, the name white */
     s = b + strlen(b);
@@ -2957,8 +3065,12 @@ static void app_tick(void)
     app_guard();
     loop_tick();
     app_leds();
-    if (!(app.frame++ & 1u))              /* a frame every other tick: about 30 a second */
+    if (hal_ms() - app.drawn >= 22u) {    /* a frame every other tick (15 ms): about 30 a second; one that takes longer than a */
+        uint32_t t0 = app.drawn = hal_ms();   /* tick is followed by the next at the next tick, not the one after */
         app_draw();
+        app.draw_ms += hal_ms() - t0;     /* (SysEx 09 72: how long a frame takes) */
+        app.draws++;
+    }
 }
 
 static void app_audio(int32_t *out)

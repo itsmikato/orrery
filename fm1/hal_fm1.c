@@ -2,9 +2,9 @@
 /* The firmware on the M-VAVE FM-1, through felucca-bsp (MPL-2.0). The start-up, the boot guard, the update
  * entry and the screen's commands follow that repository's hardware test (examples/hwtest/hwtest.c,
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments), the audio interrupt its
- * boards/fm1/fm1_audio.h. Runs on one FM-1 (2026-11-24); saving there is untried.
+ * boards/fm1/fm1_audio.h. Runs on one FM-1 (2026-11-24).
  *
- *   screen   the app draws whole frames; only the bands of 8 rows that changed are sent
+ *   screen   the app draws whole frames; only the pieces that changed are sent (lcd_send.h)
  *   panel    buttons and encoders by printed label (the matrix ids: Felucca's panel.c defaults)
  *   audio    ALNK0, two halves of HALF_FRAMES; the interrupt renders the free half, a block at a time
  *   clock    TIMER5 at 10 kHz: the key scan, the milliseconds, USB
@@ -23,7 +23,7 @@
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")
 #define FM1_CPU1 1                        /* the second core is built in (felucca-bsp chip/fm1_cpu1.h): src/synth.c hands it tracks */
 #define FM1_CPU1_FALLBACK 1               /* a misread, a fault or a late job on it: it is retired, one core until power-off */
-#define ORRERY_BUILD 0x01010000u          /* a number of this build: a bar on the second core set by another build is lifted */
+#define ORRERY_BUILD 0x01020000u          /* a number of this build: a bar on the second core set by another build is lifted */
 #include "fm1_time.h"
 #include "fm1_sys.h"
 #include "fm1_irq.h"
@@ -87,12 +87,18 @@ static uint32_t hal_lock(void) { return irq_save(); }
 static void hal_unlock(uint32_t s) { irq_restore(s); }
 
 /* ------------------------------------------------------------ screen --- */
-#define BAND 8u                           /* rows a transfer */
-static uint16_t band_px[SCR_W * BAND];    /* as the panel takes it: high byte first */
-static uint32_t band_sum[SCR_H / BAND];
 static uint8_t lcd_small[16];             /* a command's bytes, in RAM for the DMA */
 
-static void lcd_cmd(uint8_t c, const uint8_t *d, uint32_t n)
+static uint8_t lcd_busy;                  /* a box is on its way out */
+static void lcd_sync(void)
+{
+    if (!lcd_busy)
+        return;
+    fm1_lcd_wait();
+    fm1_lcd_deselect();
+    lcd_busy = 0;
+}
+static void lcd_cmd(uint8_t c, const uint8_t *d, uint32_t n)   /* (after lcd_sync) */
 {
     uint32_t i;
     fm1_lcd_send_cmd(c);
@@ -108,29 +114,18 @@ static void lcd_cmd(uint8_t c, const uint8_t *d, uint32_t n)
     fm1_lcd_wait();
     fm1_lcd_deselect();
 }
-static void lcd_rows(uint32_t y, uint32_t h, const uint16_t *px)   /* h full rows from y */
-{
-    uint8_t a[4] = {0, 0, 0, SCR_W - 1u};
-    lcd_cmd(0x2A, a, 4);
-    a[1] = (uint8_t)y;
-    a[3] = (uint8_t)(y + h - 1u);
-    lcd_cmd(0x2B, a, 4);
-    lcd_cmd(0x2C, 0, 0);
-    fm1_lcd_send_data(px, SCR_W * h * 2u);
-    fm1_lcd_wait();
-    fm1_lcd_deselect();
-}
+static void lcd_start(const void *px, uint32_t bytes) { fm1_lcd_send_data(px, bytes); lcd_busy = 1; }
+#include "lcd_send.h"                     /* lcd_box, lcd_frame: what changed goes out */
 static void lcd_fill_rows(uint32_t y, uint32_t h, uint16_t rgb)
 {
-    uint32_t i, k;
-    for (i = 0; i < SCR_W * BAND; i++)
-        band_px[i] = (uint16_t)((rgb >> 8) | (rgb << 8));
-    for (; h; y += k, h -= k) {
-        k = h > BAND ? BAND : h;
-        lcd_rows(y, k, band_px);
-    }
-    for (i = 0; i < SCR_H / BAND; i++)
-        band_sum[i] = 0xFFFFFFFFu;        /* (hal_present sends everything again) */
+    uint32_t i;
+    lcd_sync();
+    for (i = 0; i < SCR_W * TILE_H; i++)
+        box_px[0][i] = (uint16_t)((rgb >> 8) | (rgb << 8));
+    for (i = 0; i < h; i += TILE_H)
+        lcd_box(0, y + i, SCR_W, h - i < TILE_H ? h - i : TILE_H, box_px[0]);
+    lcd_sync();
+    lcd_all = 1;                          /* (hal_present sends everything again) */
 }
 #include "lcd_seq.h"                      /* LCD_SEQ: the panel's whole setup */
 static void lcd_init(void)
@@ -148,22 +143,7 @@ static void lcd_init(void)
     lcd_fill_rows(0, SCR_H, 0);
     lcd_cmd(0x29, 0, 0);                  /* DISPON */
 }
-static void hal_present(const uint16_t *f)
-{
-    uint32_t b, i;
-    for (b = 0; b < SCR_H / BAND; b++) {
-        const uint16_t *src = f + b * BAND * SCR_W;
-        uint32_t sum = 2166136261u;
-        for (i = 0; i < SCR_W * BAND; i++)
-            sum = (sum ^ src[i]) * 16777619u;
-        if (sum == band_sum[b])
-            continue;
-        band_sum[b] = sum;
-        for (i = 0; i < SCR_W * BAND; i++)
-            band_px[i] = (uint16_t)((src[i] >> 8) | (src[i] << 8));
-        lcd_rows(b * BAND, BAND, band_px);
-    }
-}
+static void hal_present(const uint16_t *f) { lcd_frame(f); }
 
 /* ------------------------------------------------------------- panel --- */
 static const uint8_t BTN_ID[NB] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1};   /* the matrix button a label is */
@@ -502,10 +482,12 @@ static void ota_show(uint32_t step, int32_t code)   /* the steps as a bar across
     lcd_fill_rows(112, 16, 0x2104);
     if (step < 9u) {
         uint32_t i, w = step * (SCR_W / 8u);
-        for (i = 0; i < SCR_W * BAND; i++)
-            band_px[i] = i % SCR_W < w ? 0xFFFF : 0x0421;         /* (0x2104 swapped) */
-        lcd_rows(112, BAND, band_px);
-        lcd_rows(120, BAND, band_px);
+        lcd_sync();
+        for (i = 0; i < SCR_W * TILE_H; i++)
+            box_px[0][i] = i % SCR_W < w ? 0xFFFF : 0x0421;       /* (0x2104 swapped) */
+        for (i = 112; i < 128u; i += TILE_H)
+            lcd_box(0, i, SCR_W, TILE_H, box_px[0]);
+        lcd_sync();
     } else {
         lcd_fill_rows(112, 16, code == 1 ? 0x07E0 : 0xF800);
     }

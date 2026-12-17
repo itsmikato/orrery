@@ -1,5 +1,5 @@
 # The package for the FM-1, built from this repository by GitHub and signed: anyone can check that orrery.fwsc is
-# what this source gives (README.md, "The device"). The building is the FM-1 community's shared builder,
+# what this source gives (docs/technical.md, "The device"). The building is the FM-1 community's shared builder,
 # zvenson/fm1-build; The Firmware Hub shows "Built from source" for what it signs. What is built is tools/ci_fm1.sh.
 #
 # A pushed tag vX.Y.Z puts the package into the release of that tag (a draft that is there already, or a new one).

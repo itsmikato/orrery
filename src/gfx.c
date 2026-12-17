@@ -9,6 +9,7 @@
 #define C_BLUE RGB(64, 150, 255)
 #define C_GREEN RGB(70, 220, 130)
 #define C_ORANGE RGB(255, 122, 40)
+#define C_ORBIT RGB(48, 48, 54)          /* the orbits: just there */
 #define C_TIE RGB(36, 84, 150)           /* the blue, quieter */
 #define C_RED RGB(255, 70, 60)           /* recording */
 static const uint16_t KNOB_COL[4] = {C_BLUE, C_GREEN, C_WHITE, C_ORANGE};   /* KNOB 1..4, left to right */
@@ -17,13 +18,14 @@ typedef struct { uint16_t off; uint8_t w, h; int8_t x, y; uint8_t adv; } glyph_t
 typedef struct { const glyph_t *g; const uint8_t *data; uint8_t line, cap_y, cap_h; } font_t;
 #include "fonts.h"
 
-static uint16_t fb[SCR_W * SCR_H];
+static uint16_t fb[SCR_W * SCR_H] __attribute__((aligned(4)));   /* (the FM-1 looks at it two pixels at a time) */
 
 static void g_clear(uint16_t c)
 {
-    uint32_t i;
-    for (i = 0; i < SCR_W * SCR_H; i++)
-        fb[i] = c;
+    typedef uint32_t __attribute__((may_alias)) px2;   /* two pixels at once */
+    px2 *p = (px2 *)(void *)fb, *end = p + SCR_W * SCR_H / 2u, cc = (uint32_t)c << 16 | c;
+    for (; p < end; p += 4)
+        p[0] = p[1] = p[2] = p[3] = cc;
 }
 static inline void g_pset(int32_t x, int32_t y, uint16_t c)
 {

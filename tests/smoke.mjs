@@ -1130,6 +1130,22 @@ B.SAVE = 7;
   c.sx([...HEAD, 9, 0x40]);
   assert.equal(c.reply()[6], 0, "set to none: the track follows the keys again");
 }
+// each sound looks its own, at rest too (below the names of the values, above its own). The same picture only for twins: sounds with
+// the same operators, that differ in the envelopes' scaling, a step of DETUNE or the vibrato
+{
+  const e = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {})).instance.exports;
+  e._initialize?.(); e.web_nor_erase(); e.web_boot(); e.web_test_still(1);
+  const run = ms => { for (let k = 0; k < ms * 44.1 / 128; k++) e.web_render(128); };
+  run(2500);
+  const seen = [], twins = [];
+  for (let p = 0; p < 128; p++) {
+    e.web_midi(0xC0, p, 0); run(1100);
+    const px = new Uint16Array(e.memory.buffer, e.web_screen(), 240 * 240).slice(240 * 24, 240 * 212);
+    seen.forEach((q, o) => { if (px.every((v, i) => v === q[i])) twins.push((o + 1) + "=" + (p + 1)); });
+    seen.push(px);
+  }
+  assert.equal(twins.sort().join(" "), "116=120 116=124 120=124 32=79 42=62", "each sound has its own picture, but for the twins");
+}
 // the loop keeps itself (src/keep.c): playing, without SAVE, and whatever moment the power goes
 {
   const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));

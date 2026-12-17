@@ -43,3 +43,9 @@ jobs:
 
       - name: Smoke test
         run: node tests/smoke.mjs
+
+      - name: The frame reaches the panel whole (a panel made of memory)
+        run: |
+          node tests/frames.mjs build/frames.raw
+          cc -O1 -Wall -Wextra -fsanitize=address,undefined tests/lcd.c -o build/lcd
+          ./build/lcd build/frames.raw

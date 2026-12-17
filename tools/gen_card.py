@@ -14,12 +14,12 @@ ROOT = Path(__file__).resolve().parent.parent
 SHOTS = ROOT / "build/shots"
 SIZE, GAP = 1024, 16                   # 3 x 320 + 4 x 16
 CELL = (SIZE - 4 * GAP) // 3
-TOP, BOTTOM = 58, 214                  # the picture's rows
+TOP, BOTTOM = 58, 214                  # the picture's rows (HOME's starts higher, under its thin strip)
 LABEL = [(0, 0, 62, 76)]               # "op 3", "track 2"
 TAG = [(192, 0, 240, 76)]              # "x1", "hold"
 LINE = [(0, 0, 240, 73)]               # GLO's load
 CARD = [                               # shot, boxes to clear, the square cut out: centre x, centre y, side
-    ("home", [], 123, 132, 212), ("seq_bars3", LABEL, 120, 136, 168), ("lfo", [], 122, 132, 216),
+    ("home", [], 121, 121, 212), ("seq_bars3", LABEL, 120, 136, 168), ("lfo", [], 122, 132, 216),
     ("arp_hold", TAG, 120, 132, 206), ("splash_name", [(0, 197, 240, 240)], 120, 122, 168), ("env", LABEL + TAG, 119, 136, 216),
     ("seq_bars4", LABEL, 120, 132, 160), ("glo", LINE, 120, 141, 160), ("seq_tracks", LABEL, 120, 132, 160),
 ]
@@ -28,7 +28,7 @@ CARD = [                               # shot, boxes to clear, the square cut ou
 def cell(name, clear, cx, cy, side):
     im = Image.open(SHOTS / f"{name}.png").convert("RGB").resize((240, 240), Image.NEAREST)
     d = ImageDraw.Draw(im)
-    for box in clear + ([] if name == "splash_name" else [(0, 0, 240, TOP), (0, BOTTOM, 240, 240)]):
+    for box in clear + ([] if name == "splash_name" else [(0, 0, 240, 24 if name == "home" else TOP), (0, BOTTOM, 240, 240)]):
         d.rectangle(box, fill=0)
     big = Image.new("RGB", (240 * 8, 240 * 8))
     big.paste(im.resize(big.size, Image.NEAREST))
