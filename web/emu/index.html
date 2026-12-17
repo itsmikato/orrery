@@ -24,7 +24,7 @@ main { position: relative; max-width: 1040px; margin: 0 auto; padding: 56px 16px
 /* ?embed: inside another page (a frame): no name of its own, that page's ground, and the frame as tall as this */
 html.embed, .embed body { background: transparent; overflow: hidden; }
 .embed main { padding: 0 0 8px; }
-.embed .mark { display: none; }
+.embed .mark, .embed .home { display: none; }
 .embed .backup { display: none; }
 .backup button { font: inherit; font-size: 12px; padding: 2px 10px; background: none; border: 1px solid var(--rule); border-radius: 4px; cursor: pointer; color: var(--fg); }
 .backup button:disabled { opacity: .5; cursor: progress; }
@@ -70,6 +70,10 @@ a { color: inherit; }
 .keys select { font: inherit; font-size: 12px; }
 .keys span { display: inline-block; white-space: nowrap; margin: 0 8px; }
 .keys span[hidden] { display: none; }
+.home { position: absolute; top: 12px; right: 60px; font: 400 12px/32px "Space Mono", ui-monospace, Menlo, monospace; color: var(--fg); text-underline-offset: 3px; }
+.home:hover, .home:focus-visible { text-decoration-thickness: 2px; }
+@media (max-width: 360px) { .mark small { display: none; } }
+.backup span { white-space: normal; }            /* (a long line: on a phone it made the page wider than the screen) */
 .info { position: absolute; top: 12px; right: 16px; width: 32px; height: 32px; border-radius: 50%; border: 0; cursor: pointer;
         background: var(--body); color: var(--label); font: 600 italic 16px/32px Georgia, "Times New Roman", serif; padding: 0; z-index: 2; }
 .info:hover, .info:focus-visible { color: var(--lit); outline: none; box-shadow: 0 0 0 2px var(--lit); }
@@ -95,6 +99,7 @@ kbd { font: 600 11px ui-monospace, Menlo, monospace; border: 1px solid var(--rul
 <body>
 <main>
 <h1 class="mark">orrery<small>for the FM-1</small></h1>
+<a class="home" href="https://mikato.studio/">mikato.studio</a>
 <div class="device" id="device">
   <svg id="panel" viewBox="0 0 1000 624" aria-hidden="true"></svg>
   <canvas id="screen" width="240" height="240" role="img" aria-label="The screen"></canvas>
