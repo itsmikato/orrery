@@ -120,7 +120,7 @@ if (typeof registerProcessor === "function") {
           ex.web_master(m.master ?? 700);
           ex.web_boot();
           this.ex = ex;
-          this.sentWrites = ex.web_flash_writes_count();
+          this.sentWrites = ex.web_flash_writes_count() + ex.web_keep_count();
           this.port.postMessage({ type: "ready", rate: ex.web_sample_rate() });
         } catch (err) {
           this.port.postMessage({ type: "error", message: String(err && err.message || err) });
@@ -164,7 +164,7 @@ if (typeof registerProcessor === "function") {
         msg.fb = new Uint16Array(mem, ex.web_screen(), 240 * 240).slice();
         transfer.push(msg.fb.buffer);
       }
-      const writes = ex.web_flash_writes_count();
+      const writes = ex.web_flash_writes_count() + ex.web_keep_count();
       if (writes !== this.sentWrites) {               // a save is done within one main-loop pass: whole here
         this.sentWrites = writes;
         msg.sectors = storeSectors(new Uint8Array(mem, ex.web_nor(), ex.web_nor_size()));

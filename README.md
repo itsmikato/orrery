@@ -6,7 +6,7 @@ The messages a computer sends it still begin with `orb`, and a backup from then 
 A small custom firmware for the M-VAVE FM-1: one six-operator FM sound, a page a button, four values in the
 colours of KNOB 1..4 over one picture. Unofficial; not affiliated with M-VAVE or Teenage Engineering.
 
-Status: version 1.0.3 (1.0 was released 2026-11-30; the packages are on the releases page). Everything runs in the browser
+Status: version 1.1.0 (1.0 was released 2026-11-30; the packages are on the releases page). Everything runs in the browser
 emulator and is covered by `tests/smoke.mjs`. On hardware it runs on one FM-1 (the first flash part, JEDEC
 856014): screen, sound, panel, LEDs, saving, and loading sounds from a computer as its owner saw them; installed
 from the official V15 and from Felucca, and left again for V15. The code takes the newer flash part (B36014)
@@ -55,8 +55,11 @@ is one of each, set as the picked track's sound has them, and every track sends 
 its own MIX says. SAVE held on the SEQ
 page stores the tracks with their sounds and the settings (the sound in the hands as it is, edits and
 effects too), and no sound to a place; on the other pages SAVE
-stores the sound, and the tracks with it. Nothing is stored by itself: what was recorded since is gone when the
-instrument is switched off. The keys feel how hard they are struck: harder is
+stores the sound, and the tracks with it. Loops keep themselves, SAVE or not: while any track has a note, the tracks
+with their sounds, the sound in the hands and the settings are kept two seconds after the last change (at least every
+ten while they go on changing), playing or not, and are there again when the instrument is switched on. An emptied
+loop stays empty. A changed sound goes into its place only with SAVE. (`src/keep.c`: a record of its own in the flash
+each time, beside what SAVE keeps, after the way h1 does it; a power-off in the middle of one leaves the one before.) The keys feel how hard they are struck: harder is
 louder and, as far as a sound's operators listen to it, brighter. (There are no velocity sensors; the strength is
 read from the resistance of the carbon pill under each key, `src/touch.c`. The seven top keys are read more
 coarsely.) The looper keeps it step by step, the arpeggiator note by note, and it goes out over USB-MIDI as the
@@ -114,6 +117,7 @@ above `app_sysex`. No DX7 sounds are part of this repository beyond the stock ba
 | `web/emu` | The page and its audio worklet (from Felucca's emulator page, GPL-3.0) |
 | `tools/site.sh` | The page for a web site, with a zip of this version's source beside it (`?embed`: inside another page) |
 | `fm1/hal_fm1.c`, `fm1/app.ld` | The device backend on felucca-bsp (MPL-2.0), and the memory layout |
+| `src/keep.c` | The loop that keeps itself: records in the flash |
 | `src/play.c`, `src/fx.c` | The clock, arpeggiator and sequencer; the six effects |
 | `tools/check_fm1.py` | Checks on the device build that need no device |
 | `tools/orrery_load.py` | Sounds, sets, names and backups between a computer and the FM-1 |

@@ -841,7 +841,8 @@ B.SAVE = 7;
   const SAVE = 7, OCTDN = 12, OCTUP = 13;
   const mid = () => ex.web_lit_level(0) | 0, glow = () => ex.web_lit_level(2) | ex.web_lit_level(0), breath = () => ex.web_lit_level(4);
   tap(B.SEQ); peak(60);
-  assert.equal(breath() >> SAVE & 1, 1, "tracks changed since they were stored: SAVE breathes");
+  peak(1500);
+  assert.equal(breath() >> SAVE & 1, 0, "tracks changed: they keep themselves, SAVE has nothing to say");
   hold(SAVE, 900); hold(B.SEQ, 900);                         // the tracks stored as they are, the sequencer off
   tap(B.HOME); peak(100);
   assert.equal(ex.web_lit_level(2) >> B.FX & 1 || ex.web_lit_buttons() >> B.FX & 1, 1, "a button not lit glows");
@@ -1128,6 +1129,109 @@ B.SAVE = 7;
   c.sx([...HEAD, 0x0A, 0x40, ...new Array(154).fill(0), 0]);
   c.sx([...HEAD, 9, 0x40]);
   assert.equal(c.reply()[6], 0, "set to none: the track follows the keys again");
+}
+// the loop keeps itself (src/keep.c): playing, without SAVE, and whatever moment the power goes
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
+  const SAVE = 7, SEQ = 9, PLAY = 10, REC = 11, SEL = 1, HOME = 6, KNOB1 = 3, KEEP = 0xC8000, KEEP_END = 0xDC000;
+  const boot = async (nor, down = 0) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    e._initialize?.();
+    const mem = () => new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size());
+    if (nor) mem().set(nor); else e.web_nor_erase();
+    e.web_buttons(down); e.web_boot(); e.web_test_still(1);
+    const run = (ms) => { for (let k = 0; k < ms * 44.1 / 128; k++) e.web_render(128); };
+    const u = { e, run, nor: () => mem().slice() };
+    u.tap = (b) => { e.web_buttons(1 << b); run(60); e.web_buttons(0); run(60); };
+    u.hold = (b) => { e.web_buttons(1 << b); run(900); e.web_buttons(0); run(60); };
+    u.key = (k) => { e.web_keys(1 << k); run(60); e.web_keys(0); run(60); };
+    u.notes = () => { let s = ""; for (let i = 0; i < 16; i++) s += e.web_test_step(i); return s; };
+    u.step = (...keys) => { u.tap(REC); u.tap(REC); keys.forEach(u.key); u.tap(REC); };   // STEP, the keys, off
+    run(2500);
+    return u;
+  };
+  const store = (nor) => Buffer.from(nor.slice(0x97000, KEEP)).toString("latin1");
+  const a = await boot();
+  a.tap(HOME); a.e.web_enc(KNOB1, 4); a.run(6000);
+  assert.equal(a.e.web_keep_count(), 0, "no loop: nothing keeps itself");
+  a.e.web_enc(KNOB1, -4); a.run(60); a.tap(SEQ); a.step(3, 7, 10);
+  const A = a.notes();
+  assert.ok(A.startsWith("111"), "three steps recorded: " + A);
+  a.tap(PLAY); a.run(4000);
+  assert.equal(a.e.web_flash_writes_count(), 0, "SAVE was never pressed");
+  const norA = a.nor();
+  let b = await boot(norA);
+  assert.equal(b.notes(), A, "switched off while it played: the loop is back");
+  b.run(8000);
+  assert.equal(b.e.web_keep_count(), 0, "and as it was kept: nothing is written again");
+  const t = await boot(norA);                                // another track, and back to the first: kept once, not again at each start
+  t.tap(SEQ); t.e.web_enc(0, 1); t.run(300); t.step(8); t.e.web_enc(0, -1); t.run(15000);
+  assert.ok(t.e.web_keep_count() > 0, "a second track: kept");
+  const t2 = await boot(t.nor()); t2.run(14000);
+  assert.equal(t2.e.web_keep_count(), 0, "two tracks, back as they were: nothing is written again");
+  // the power goes at every page of the next save: the loop before it, until the new one is whole; the sounds untouched
+  b.tap(SEQ); b.step(5, 5, 5, 5, 5);
+  const B5 = b.notes();
+  assert.notEqual(B5, A, "another loop");
+  let cuts = 0, last = b.nor(), seen = b.e.web_keep_count(), done = 0;
+  for (let i = 0; i < 4000 && !done; i++) {
+    b.e.web_render(128);
+    if (b.e.web_keep_count() === seen) continue;
+    seen = b.e.web_keep_count();
+    const now = b.nor(), page = now.findIndex((v, k) => v !== last[k]) & ~255, torn = now.slice();
+    torn.fill(0xFF, page + 100, page + 256);                  // (and in the middle of the page)
+    assert.equal((await boot(torn)).notes(), A, "cut off in page " + cuts + ": the loop before");
+    const got = (await boot(now)).notes();
+    assert.ok(got === A || got === B5, "cut off after page " + cuts + ": one or the other, whole");
+    assert.equal(store(now), store(norA), "what SAVE keeps is not touched");
+    done = got === B5; last = now; cuts++;
+  }
+  assert.ok(done && cuts >= 2, "the new loop counts from its last page on (" + cuts + " pages)");
+  // SAVE, another loop, and the saved one again: what comes back is what was there last, not a record from between
+  b.hold(SAVE); const saved = b.nor();
+  assert.equal((await boot(saved)).notes(), B5, "SAVE keeps it as it always did");
+  b.hold(REC); b.run(3000);
+  assert.match((await boot(b.nor())).notes(), /^0+$/, "emptied: it stays empty");
+  b.e.web_buttons(1 << SEL); b.run(60); b.e.web_buttons(1 << SEL | 1 << REC); b.run(60); b.e.web_buttons(0); b.run(60);
+  assert.equal(b.notes(), B5, "SEL + REC: back");
+  b.hold(SAVE); b.run(4000);
+  assert.equal((await boot(b.nor())).notes(), B5, "and that is what comes back");
+  // a factory reset takes it away for good
+  const f = await boot(b.nor(), 1 << SAVE); f.e.web_buttons(0); f.run(4000);
+  assert.match((await boot(f.nor())).notes(), /^0+$/, "factory reset: no loop");
+  // the same factory store a second time, or the same SAVE: no record from the first time counts again, not for a moment
+  f.tap(SEQ); f.step(3, 7, 10); f.run(5000);
+  assert.equal((await boot(f.nor())).notes(), A, "a loop after the reset: kept");
+  const g = await boot(f.nor(), 1 << SAVE);                  // (2.5 s on: the reset was a second ago)
+  assert.match((await boot(g.nor())).notes(), /^0+$/, "reset again and off at once: no loop");
+  const h = await boot(norA);
+  h.tap(SEQ); h.hold(SAVE); const hA = h.notes();            // A, SAVEd; B kept by itself, then SAVEd; A again, SAVEd
+  h.hold(REC); h.run(5000); h.hold(SAVE);
+  h.e.web_buttons(1 << SEL); h.run(60); h.e.web_buttons(1 << SEL | 1 << REC); h.run(60); h.e.web_buttons(0); h.run(60);
+  assert.equal(h.notes(), hA, "back to the first");
+  h.hold(SAVE);
+  assert.equal((await boot(h.nor())).notes(), hA, "SAVE and off at once: what was saved is there");
+  // hours without a pause: never an erase while it sounds, the room runs out slowly, and the last state is kept
+  const c = await boot(norA);
+  c.tap(SEQ); c.tap(PLAY);
+  for (let i = 0; i < 160; i++) { c.e.web_enc(KNOB1 + 2, i & 1 ? 1 : -1); c.run(2600); }
+  assert.equal(c.e.web_test_erase_loud(), 0, "no erase while it plays");
+  const low = c.e.web_test_keep_free();
+  c.tap(PLAY); c.step(1, 2, 3, 4, 5, 6); c.run(70000);
+  assert.ok(c.e.web_test_keep_free() > low || low > 4, "quiet: room again (" + low + " -> " + c.e.web_test_keep_free() + ")");
+  assert.equal(c.e.web_test_erase_loud(), 0, "and still none while something sounded");
+  assert.equal((await boot(c.nor())).notes(), c.notes(), "the last loop is the one kept");
+  // it does not go in: SAVE says so, and takes it
+  c.e.web_test_keep_fail(1); c.step(9, 9); c.run(25000);
+  assert.equal(c.e.web_lit_level(4) >> SAVE & 1, 1, "not kept: SAVE breathes");
+  c.hold(SAVE); c.run(1000);
+  assert.equal((await boot(c.nor())).notes(), c.notes(), "and SAVE keeps it");
+  // the other area: whatever another firmware left there is no loop
+  const junk = a.nor(); for (let i = KEEP; i < KEEP_END; i++) junk[i] = (i * 2654435761 >>> 13) & 255;
+  const d = await boot(junk);
+  assert.match(d.notes(), /^0+$/, "another firmware's data: no loop");
+  d.tap(SEQ); d.step(3, 7, 10); d.run(5000);
+  assert.equal((await boot(d.nor())).notes(), A, "and room is made there");
 }
 // SAVE on the SEQ page: the tracks are stored, no sound goes to a place and nothing is asked
 {

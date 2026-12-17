@@ -29,4 +29,5 @@ static void *memmove(void *d, const void *s, unsigned n)
 #include "synth.c"
 #include "play.c"
 #include "gfx.c"
+#include "keep.c"
 #include "app.c"

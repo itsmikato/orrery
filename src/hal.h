@@ -5,7 +5,7 @@
 #define HAL_H
 #include <stdint.h>
 
-#define ORRERY_VERSION "1.0.3"              /* shown under the name at start-up */
+#define ORRERY_VERSION "1.1.0"              /* shown under the name at start-up */
 #define SCR_W 240
 #define SCR_H 240
 #define AUDIO_FS 44100
@@ -39,6 +39,14 @@ static void hal_present(const uint16_t *frame);   /* SCR_W x SCR_H, RGB565 */
  * block, so that a small change is quick); 0 when stored. Main loop only */
 static int hal_store_read(void *dst, uint32_t from, uint32_t n);
 static int hal_store_write(const void *base, uint32_t total, uint32_t from, uint32_t n);
+/* what keeps itself (src/keep.c): KEEP_SIZE bytes of flash beside that block, as flash is: a page of 256 bytes goes
+ * into erased flash only, erased (all 0xFF) are 4096 at a time. prog may be called while the sound plays, erase stops
+ * it. 0 when done. Main loop only; src is in RAM */
+#define KEEP_SIZE 0x14000u
+static uint32_t keep_stat[4];             /* the backend counts: pages written, the longest one (us), sound blocks late then, erases */
+static int hal_keep_read(void *dst, uint32_t off, uint32_t n);
+static int hal_keep_prog(uint32_t off, const uint8_t *src);
+static int hal_keep_erase(uint32_t off);
 #define LED_PLAY_GREEN 14u                 /* in hal_leds' buttons: PLAY's second light, the green one (bit B_PLAY: its red one) */
 #define LED_PLAY_BREATH 15u                /* ... the green one breathing: slowly up and down, where the hardware can */
 static void hal_leds(uint32_t buttons, uint32_t keys);

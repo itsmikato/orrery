@@ -47,6 +47,35 @@ static int hal_store_write(const void *base, uint32_t total, uint32_t from, uint
     web_writes++;
     return 0;
 }
+#define KEEP_AT 0xC8000u                  /* (as on the FM-1) */
+static uint32_t web_keeps, web_keep_fail, web_erases, web_erase_loud;
+static int hal_keep_read(void *dst, uint32_t off, uint32_t n)
+{
+    if (off > KEEP_SIZE || n > KEEP_SIZE - off)
+        return -1;
+    memcpy(dst, nor + KEEP_AT + off, n);
+    return 0;
+}
+static int hal_keep_prog(uint32_t off, const uint8_t *src)
+{
+    uint32_t i;
+    if (off % 256u || off > KEEP_SIZE - 256u || web_keep_fail)   /* (web_keep_fail: the power is gone, for the tests) */
+        return -1;
+    for (i = 0; i < 256u; i++)
+        nor[KEEP_AT + off + i] &= src[i];   /* (flash: a page clears bits, only an erase sets them) */
+    web_keeps++;
+    return 0;
+}
+static int web_loud(void);
+static int hal_keep_erase(uint32_t off)
+{
+    if (off % 4096u || off > KEEP_SIZE - 4096u)
+        return -1;
+    memset(nor + KEEP_AT + off, 0xFF, 4096);
+    web_erases++;
+    web_erase_loud += (uint32_t)web_loud();
+    return 0;
+}
 /* a second core for the tests: it takes the job and has it done at once (the split's sums and bookkeeping are
  * checked that way; that two cores do not get in each other's way is the device's to show) */
 static int web_c1;
@@ -226,6 +255,11 @@ EXPORT uint8_t *web_nor(void) { return nor; }
 EXPORT uint32_t web_nor_size(void) { return sizeof nor; }
 EXPORT void web_nor_erase(void) { memset(nor, 0xFF, sizeof nor); }
 EXPORT uint32_t web_flash_writes_count(void) { return web_writes; }
+EXPORT uint32_t web_keep_count(void) { return web_keeps + web_erases; }   /* (the page: the flash changed) */
+EXPORT void web_test_keep_fail(uint32_t on) { web_keep_fail = on; }
+EXPORT uint32_t web_test_erase_loud(void) { return web_erase_loud; }      /* erases while something sounded: must stay 0 */
+EXPORT uint32_t web_test_keep_free(void) { return keep_free(); }
+static int web_loud(void) { return play.playing || hal_ms() - app.loud_ms < 1000u; }
 /* (bit LED_PLAY_GREEN: PLAY's green light; breathing: here, on and off slowly) */
 EXPORT uint32_t web_lit_buttons(void) { return web_led_btn | (((web_led_btn >> LED_PLAY_BREATH) & 1u) && (web_now / 450u) % 2u ? 1u << LED_PLAY_GREEN : 0u); }
 EXPORT uint32_t web_lit_keys(void) { return web_led_key; }

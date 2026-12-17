@@ -191,6 +191,7 @@ static struct {
     uint32_t seq_saved_until;             /* SAVE on the SEQ page: "SEQUENCE SAVED" until then */
     uint32_t seq_t0;                      /* SEQ: when the loop's length changed (0: long ago) and what it was */
     uint8_t seq_was;
+    uint32_t loud_ms;                     /* when something was last heard (ms; the audio context says it) */
     uint8_t key_note[NKEYS];              /* the note each held key started */
     uint8_t key_live[NKEYS];              /* that key plays its note itself (not the arpeggiator's) */
     uint32_t keys;
@@ -492,37 +493,185 @@ static void app_track(uint32_t to)
 
 #define SPLASH_MS 2200u
 
+/* the loop, as it keeps itself (src/keep.c): the store's first bytes (the settings), the tracks' first steps, and all
+ * that is after the sounds. So what is kept by SAVE and what keeps itself are the same thing, and read the same way */
+typedef struct {
+    uint8_t head[__builtin_offsetof(__typeof__(store), pat)];
+    seq_pattern_t pat[SEQ_TRACKS];
+    __typeof__(store.trk) trk;
+} loop_t;
+/* (packed, at the very worst every other byte a zero: half as much again) */
+_Static_assert(sizeof(loop_t) * 3u / 2u + 2u + sizeof(keep_head_t) <= KEEP_SLOT, "any loop fits a slot");
+static void loop_from_store(loop_t *l)
+{
+    memset(l, 0, sizeof *l);
+    memcpy(l->head, &store, sizeof l->head);
+    memcpy(l->pat, store.pat, sizeof l->pat);
+    memcpy(&l->trk, &store.trk, sizeof l->trk);
+}
+static void loop_to_store(const loop_t *l)
+{
+    memcpy(&store, l->head, sizeof l->head);
+    memcpy(store.pat, l->pat, sizeof l->pat);
+    memcpy(&store.trk, &l->trk, sizeof l->trk);
+}
+/* the loop as it is now: the instrument's settings, the tracks and their sounds */
+static void loop_now(loop_t *l)
+{
+    __typeof__(store.trk) *k = &l->trk;
+    uint32_t t, magic = STORE_MAGIC;
+    uint16_t tempo = play.tempo;
+    memset(l, 0, sizeof *l);
+    k->magic = TRK_MAGIC;
+    k->picked = play.pattern;
+    k->own = (uint8_t)(play.own & ~(1u << play.pattern % SEQ_TRACKS));   /* (the picked track's is the keys' sound) */
+    for (t = 0; t < SEQ_TRACKS; t++) {
+        memcpy(&k->t[t], &trk[t], sizeof trk[t]);
+        k->len[t] = play.pat[t].len;
+        k->rate[t] = (uint8_t)(play.trate[t] % 6u + 1u);
+    }
+    memcpy(k->more, play.more, sizeof k->more);
+    /* the picked track's is the sound in the hands, with every edit: kept too, so that what was heard comes back */
+    kept_from_hands((kept_t *)&k->t[play.pattern % SEQ_TRACKS]);
+    k->spare[0] = 1;                      /* (the picked track's entry is the keys' sound as it was) */
+    k->spare[1] = play.bars;
+    memcpy(l->pat, play.pat, sizeof l->pat);
+#define HEAD(f) l->head[__builtin_offsetof(__typeof__(store), f)]
+    memcpy(&HEAD(magic), &magic, sizeof magic);
+    memcpy(&HEAD(tempo), &tempo, sizeof tempo);
+    HEAD(swing) = play.swing;
+    HEAD(glide) = app.glide;
+    HEAD(transpose) = (uint8_t)app.transpose;
+    HEAD(arp_mode) = play.arp_mode;
+    HEAD(arp_oct) = play.arp_oct;
+    HEAD(arp_rate) = play.arp_rate;
+    HEAD(arp_gate) = play.arp_gate;
+    HEAD(seq_rate) = play.trate[play.pattern % SEQ_TRACKS];
+    HEAD(seq_gate) = play.seq_gate;
+    HEAD(voice) = app.voice;
+#undef HEAD
+}
+static uint32_t loop_empty(const loop_t *l)   /* no track has a note */
+{
+    uint32_t t, i;
+    for (t = 0; t < SEQ_TRACKS; t++) {
+        for (i = 0; i < SEQ_STEPS; i++)
+            if (step_n(&l->pat[t].step[i]))
+                return 0;
+        for (i = 0; i < SEQ_MORE && l->trk.magic == TRK_MAGIC; i++)
+            if (step_n(&l->trk.more[t][i]))
+                return 0;
+    }
+    return 1;
+}
+
 /* the instrument's settings and the patterns into the store (not yet written) */
 static void store_settings(void)
 {
-    uint32_t t;
-    memset(&store.trk, 0, sizeof store.trk);
-    store.trk.magic = TRK_MAGIC;
-    store.trk.picked = play.pattern;
-    store.trk.own = play.own;
-    for (t = 0; t < SEQ_TRACKS; t++) {
-        memcpy(&store.trk.t[t], &trk[t], sizeof trk[t]);
-        store.trk.len[t] = play.pat[t].len;
-        store.trk.rate[t] = (uint8_t)(play.trate[t] % 6u + 1u);
+    static loop_t l;
+    loop_now(&l);
+    memcpy(store.pat + SEQ_TRACKS, play.pat + SEQ_TRACKS, sizeof store.pat - sizeof l.pat);
+    loop_to_store(&l);
+}
+
+/* The loop keeps itself, playing or not, once it has been left alone for LOOP_REST, or LOOP_LONGEST after its first
+ * change while it goes on being changed. Looked at four times a second: is it what would come back after switching
+ * off? That is the newest record, if it belongs to the store as it is, else the store. With no note in any track
+ * there is no loop to keep (but one that was emptied is kept empty) */
+#define LOOP_REST 2000u
+#define LOOP_LONGEST 10000u
+#define LOOP_LOAD 60u                     /* percent of its time the sound may need while a page is written */
+#define LOOP_QUIET 1500u                  /* nothing heard and nothing touched for so long: time to erase what is done with */
+static struct { uint32_t looked, hash, seen_hash, changed, first, begun, erased; uint8_t pending, failed, lost; } loop;
+static void loop_tick(void)
+{
+    static loop_t l;
+    uint32_t now = hal_ms(), base, kept, empty, kept_empty, splash = (int32_t)(app.boot_until - now) > 0;
+    if (app.reset_watch)                  /* (SAVE held while switching on: what is there is about to go) */
+        return;
+    if (keep.busy) {
+        int rc;
+        /* a page takes the sound up to 2 of a block's 2.9 ms: while the sound itself needs much of it, a later
+         * moment is better; but not for ever */
+        if ((hal_load() & 255u) > LOOP_LOAD && now - loop.begun < LOOP_LONGEST)
+            return;
+        rc = keep_step();
+        if (rc)
+            loop.failed = rc < 0;
+        return;
     }
-    memcpy(store.trk.more, play.more, sizeof store.trk.more);
-    /* the picked track's is the sound in the hands, with every edit: kept too, so that what was heard comes back */
-    kept_from_hands((kept_t *)&store.trk.t[play.pattern % SEQ_TRACKS]);
-    store.trk.spare[0] = 1;               /* (the picked track's entry is the keys' sound as it was) */
-    store.trk.spare[1] = play.bars;
-    memcpy(store.pat, play.pat, sizeof store.pat);
-    store.tempo = play.tempo;
-    store.swing = play.swing;
-    store.glide = app.glide;
-    store.transpose = app.transpose;
-    store.arp_mode = play.arp_mode;
-    store.arp_oct = play.arp_oct;
-    store.arp_rate = play.arp_rate;
-    store.arp_gate = play.arp_gate;
-    store.seq_rate = play.trate[play.pattern % SEQ_TRACKS];
-    store.seq_gate = play.seq_gate;
-    store.voice = app.voice;
-    store.magic = STORE_MAGIC;
+    /* (while the start-up screen shows, all that is done with; later only when room gets short: the lights blink) */
+    if (now - loop.erased >= 100u && !play.playing && !app.keys &&
+        (splash ? (int32_t)(now - app.loud_ms) > 50 :   /* (signed: the sound's interrupt may say it later than now was read) */
+         keep_free() <= 4u && (int32_t)(now - app.loud_ms) > (int32_t)LOOP_QUIET && (int32_t)(now - app.touched) > (int32_t)LOOP_QUIET)) {
+        loop.erased = now;
+        if (keep_erase())
+            return;
+    }
+    if (now - loop.looked < 250u)
+        return;
+    loop.looked = now;
+    if (loop.lost) {                      /* (a SAVE the flash did not take: what it holds is not known; SAVE breathes) */
+        loop.pending = loop.failed = 1;
+        return;
+    }
+    loop_from_store(&l);
+    base = keep_crc(0, &l, sizeof l);
+    kept = base;
+    kept_empty = loop_empty(&l);
+    if (keep.have && keep.head.base == base) {
+        kept = keep.head.hash;
+        kept_empty = keep.head.empty;
+    }
+    loop_now(&l);
+    loop.hash = keep_crc(0, &l, sizeof l);
+    empty = loop_empty(&l);
+    if (loop.hash == kept || (empty && kept_empty)) {
+        loop.pending = 0;
+        return;
+    }
+    if (!loop.pending) {
+        loop.pending = 1;
+        loop.first = now;
+        loop.seen_hash = ~loop.hash;
+    }
+    if (loop.seen_hash != loop.hash) {
+        loop.seen_hash = loop.hash;
+        loop.changed = now;
+    }
+    if (now - loop.changed < LOOP_REST && now - loop.first < LOOP_LONGEST)
+        return;
+    /* (a loop that never stops leaves no moment to erase in: with little room left, less often) */
+    if (now - loop.begun < (keep_free() > 2u ? LOOP_REST : 60000u) && loop.begun)
+        return;
+    if (keep_begin(&l, sizeof l, loop.hash, base, empty)) {
+        loop.begun = now | 1u;
+        loop.first = now;
+    }
+}
+
+/* after each write of the store (ok: it went in). The store may be what it was once before (a second factory reset,
+ * say), and a record from then would count again: then the store's loop becomes the newest record, at once. The
+ * sound has just stopped for the store, so there may be an erase too. Returns ok */
+static int loop_saved(int ok)
+{
+    static loop_t l;
+    uint32_t base;
+    loop.lost = !ok;
+    if (!ok)
+        return 0;
+    loop.failed = 0;
+    while (keep.busy)
+        keep_step();
+    loop_from_store(&l);
+    base = keep_crc(0, &l, sizeof l);
+    if (keep.have && keep.head.base == base && keep.head.hash != base) {
+        while (!keep_begin(&l, sizeof l, base, base, loop_empty(&l)) && keep_erase())
+            ;
+        while (keep.busy)
+            keep_step();
+    }
+    return 1;
 }
 
 /* A piece of the store into the flash (from, n: where it lies in the store). Only once the whole store is in
@@ -563,9 +712,9 @@ static void app_save(uint32_t dst)
     sd->used = 1;
     app.voice = (uint8_t)dst;
     store_settings();
-    if (!store_put(0, (uint32_t)((uint8_t *)store.sound - (uint8_t *)&store)) &&
-        !store_put((uint32_t)((uint8_t *)sd - (uint8_t *)&store), sizeof *sd) &&
-        !store_put((uint32_t)((uint8_t *)&store.trk - (uint8_t *)&store), sizeof store.trk)) {
+    if (loop_saved(!store_put(0, (uint32_t)((uint8_t *)store.sound - (uint8_t *)&store)) &&
+                   !store_put((uint32_t)((uint8_t *)sd - (uint8_t *)&store), sizeof *sd) &&
+                   !store_put((uint32_t)((uint8_t *)&store.trk - (uint8_t *)&store), sizeof store.trk))) {
         app.saved_until = hal_ms() + 1000u;
         app_say("SAVED", C_GREEN);
     } else {
@@ -799,7 +948,7 @@ static uint32_t imp_end(uint32_t n)       /* 1 loaded, 0 failed, 2 no room */
     app.imp_n = (uint8_t)n;
     app_load(first);
     store.voice = app.voice;
-    if (store_put(0, sizeof store)) {
+    if (!loop_saved(!store_put(0, sizeof store))) {
         imp_say(1);
         return 0;
     }
@@ -912,6 +1061,19 @@ static void app_sysex(const uint8_t *p, uint32_t n)
         }
         break;
     case 9:
+        if (n == 6u && p[5] == 0x71u) {   /* the loop keeping itself: pages written, the longest (us), late blocks, erases, records, free slots */
+            uint8_t r[6 + 6 * 3];
+            uint32_t v[6] = {keep_stat[0], keep_stat[1], keep_stat[2], keep_stat[3], keep.head.seq, keep_free()}, q;
+            r[0] = 0x7D; r[1] = 'o'; r[2] = 'r'; r[3] = 'b'; r[4] = 0x7D;
+            r[5] = p[5];
+            for (q = 0; q < 6u; q++) {
+                r[6 + 3 * q] = (uint8_t)(v[q] >> 14 & 127u);
+                r[7 + 3 * q] = (uint8_t)(v[q] >> 7 & 127u);
+                r[8 + 3 * q] = (uint8_t)(v[q] & 127u);
+            }
+            hal_sysex_out(r, sizeof r);
+            break;
+        }
         if (n == 6u && p[5] == 0x70u) {   /* the last presses as they were read (touch.c), and how many there were (0..119) */
             static uint8_t r[7 + sizeof touch_log];
             r[0] = 0x7D; r[1] = 'o'; r[2] = 'r'; r[3] = 'b'; r[4] = 0x7D;
@@ -1103,8 +1265,8 @@ static void app_sysex(const uint8_t *p, uint32_t n)
         break;
     case 0x0B:
         store_settings();
-        ok = !store_put(0, (uint32_t)((uint8_t *)store.sound - (uint8_t *)&store)) &&
-             !store_put((uint32_t)((uint8_t *)&store.trk - (uint8_t *)&store), sizeof store.trk);
+        ok = loop_saved(!store_put(0, (uint32_t)((uint8_t *)store.sound - (uint8_t *)&store)) &&
+                        !store_put((uint32_t)((uint8_t *)&store.trk - (uint8_t *)&store), sizeof store.trk));
         imp_answer(0x0B, ok, imp.n, 0, 0);
         break;
     case 6:
@@ -1117,7 +1279,8 @@ static void app_sysex(const uint8_t *p, uint32_t n)
 
 static void app_init(void)
 {
-    uint32_t i;
+    static loop_t l, stored;
+    uint32_t i, ours;
     memset(&app, 0, sizeof app);
     memset(&syn, 0, sizeof syn);
     syn.master = 700;
@@ -1149,8 +1312,16 @@ static void app_init(void)
         for (i = 0; i < NSLOTS; i++)      /* (a store from before every sound was put in range on its way in) */
             if (store.sound[i].used == 1u)
                 syn_tidy(store.sound[i].patch);
-        if (store.voice >= STOCK_VOICES && !store.sound[store.voice].used)
-            store.voice = 0;
+    }
+    /* the loop that kept itself, if it belongs to this store: read as the store is, in its place, and then out again */
+    keep_scan();
+    loop_from_store(&stored);
+    ours = keep.have && keep.head.base == keep_crc(0, &stored, sizeof stored) && keep_load(&l, sizeof l);
+    if (ours)
+        loop_to_store(&l);
+    else if (keep.head.base == keep_crc(0, &stored, sizeof stored))
+        keep.head.base = ~keep.head.base;   /* (this store's, but it cannot be read: not what comes back) */
+    if (store.magic == STORE_MAGIC) {
         memcpy(play.pat, store.pat, sizeof play.pat);
         for (i = 0; i < SEQ_PATTERNS; i++) {
             if (i >= SEQ_TRACKS)          /* (what is left of sixteen patterns: nothing plays them; gone at the next SAVE) */
@@ -1184,7 +1355,8 @@ static void app_init(void)
                 play.trate[t] = (uint8_t)(store.trk.rate[t] - 1u);
             memcpy(&trk[t], &store.trk.t[t], sizeof trk[t]);
             trk[t].s.used = trk[t].s.used == 1u;
-            syn_tidy(trk[t].s.patch);
+            if (trk[t].s.used)            /* (one not in use stays as it was kept: nothing to write again) */
+                syn_tidy(trk[t].s.patch);
             if (((store.trk.own >> t) & 1u) && trk[t].s.used && t != play.pattern) {
                 play.own |= (uint8_t)(1u << t);
                 trk_sound(t);
@@ -1192,7 +1364,7 @@ static void app_init(void)
         }
     }
     seq_relen();
-    app_load(store.magic == STORE_MAGIC ? store.voice : 0);
+    app_load(store.magic == STORE_MAGIC && (store.voice < STOCK_VOICES || store.sound[store.voice].used) ? store.voice : 0);
     if (store.magic == STORE_MAGIC && store.trk.magic == TRK_MAGIC && store.trk.spare[0] == 1u &&
         store.trk.t[play.pattern].s.used == 1u) {   /* the sound that was in the hands, as it was (not only its place's) */
         kept_t e;
@@ -1204,6 +1376,8 @@ static void app_init(void)
             app_apply();
         }
     }
+    if (ours)
+        loop_to_store(&stored);
     app.boot_until = hal_ms() + SPLASH_MS;
     app.boot_ms = hal_ms();
     app.reset_watch = 1;
@@ -1352,7 +1526,7 @@ static void app_input(void)
             seq_relen();
             app_load(0);
             store_settings();
-            store_put(0, sizeof store);
+            loop_saved(!store_put(0, sizeof store));
             app.note = "FACTORY RESET";
             app.note_until = hal_ms() + 2500u;
             app_say("FACTORY RESET", C_ORANGE);
@@ -1392,8 +1566,8 @@ static void app_input(void)
         app.save_t0 = 1;
         if (app.page == PG_SEQ) {
             store_settings();
-            if (!store_put(0, (uint32_t)((uint8_t *)store.sound - (uint8_t *)&store)) &&
-                !store_put((uint32_t)((uint8_t *)&store.trk - (uint8_t *)&store), sizeof store.trk)) {
+            if (loop_saved(!store_put(0, (uint32_t)((uint8_t *)store.sound - (uint8_t *)&store)) &&
+                           !store_put((uint32_t)((uint8_t *)&store.trk - (uint8_t *)&store), sizeof store.trk))) {
                 app.seq_saved_until = hal_ms() + 1800u;
                 app_say("SAVED", C_GREEN);
             } else {
@@ -2642,13 +2816,13 @@ static uint32_t seq_holds(void)
  * SELECT picked is on. The keys: the ones held, and the note the arpeggiator or the sequencer is playing, on
  * the key that plays it (an octave the keys do not reach: the same note's key in reach). On SEQ, stopped and
  * no key down: the steps that have notes */
-/* what SAVE would keep is not what is kept: the sound in the hands is not its place's any more, or the tracks
- * are not the stored ones (looked at five times a second). SAVE breathes then: nothing is stored by itself */
+/* something is not kept: the sound in the hands is not its place's any more (SAVE puts it there), or the loop should
+ * have kept itself by now and could not (looked at five times a second). SAVE breathes then */
 static uint32_t app_unsaved(void)
 {
     static uint32_t at, is;
     const sound_t *sd = &store.sound[app.voice % NSLOTS];
-    uint32_t now = hal_ms(), f, on = 0, t;
+    uint32_t now = hal_ms(), f, on = 0;
     if (at && now - at < 200u)
         return is;
     at = now | 1u;
@@ -2656,14 +2830,7 @@ static uint32_t app_unsaved(void)
         on |= (uint32_t)(fx.on[f] & 1u) << f;
     is = sd->used == 1u && (memcmp(sd->patch, app.base, FP_SIZE) || sd->tone != app.tone || sd->attack != app.attack ||
                            sd->release != app.release || sd->fx_on != on || memcmp(sd->fx_p, fx.p, sizeof fx.p));
-    for (t = 0; t < SEQ_TRACKS && !is; t++)
-        is = memcmp(play.pat[t].step, store.pat[t].step, sizeof play.pat[t].step) != 0;
-    if (!is && store.trk.magic == TRK_MAGIC)
-        is = memcmp(play.more, store.trk.more, sizeof play.more) != 0;
-    else if (!is)
-        for (t = 0; t < SEQ_TRACKS && !is; t++)
-            for (f = 0; f < SEQ_MORE && !is; f++)
-                is = step_n(&play.more[t][f]) != 0u;
+    is |= loop.pending && (loop.failed || now - loop.first > 2u * LOOP_LONGEST);   /* (no room for it, or it does not go in) */
     return is;
 }
 
@@ -2788,6 +2955,7 @@ static void app_tick(void)
 {
     app_input();
     app_guard();
+    loop_tick();
     app_leds();
     if (!(app.frame++ & 1u))              /* a frame every other tick: about 30 a second */
         app_draw();
@@ -2795,6 +2963,12 @@ static void app_tick(void)
 
 static void app_audio(int32_t *out)
 {
+    uint32_t i;
     play_block();
     syn_render(out);
+    for (i = 0; i < 2u * AUDIO_BLOCK; i++)
+        if (out[i] > 1024 || out[i] < -1024) {   /* (-78 dB) */
+            app.loud_ms = hal_ms();
+            break;
+        }
 }

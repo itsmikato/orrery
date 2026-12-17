@@ -23,7 +23,7 @@
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")
 #define FM1_CPU1 1                        /* the second core is built in (felucca-bsp chip/fm1_cpu1.h): src/synth.c hands it tracks */
 #define FM1_CPU1_FALLBACK 1               /* a misread, a fault or a late job on it: it is retired, one core until power-off */
-#define ORRERY_BUILD 0x01000300u          /* a number of this build: a bar on the second core set by another build is lifted */
+#define ORRERY_BUILD 0x01010000u          /* a number of this build: a bar on the second core set by another build is lifted */
 #include "fm1_time.h"
 #include "fm1_sys.h"
 #include "fm1_irq.h"
@@ -61,7 +61,7 @@ extern uint32_t _rt_start[], _rt_end[], _rt_load[];   /* code that runs from RAM
 
 static volatile struct { uint32_t magic, pending, failed; } guard __attribute__((section(".noinit")));
 static uint8_t flash_ok;
-static volatile uint32_t audio_late;
+static volatile uint32_t audio_late, audio_blocks;
 
 /* ------------------------------------------------------------- clock --- */
 void fm1_timer5_irq(void)                 /* 10 kHz: key scan, ms, USB at 2 kHz */
@@ -360,6 +360,7 @@ void fm1_alnk0_irq(void)                  /* via isr_alnk0 (fm1_isr.S) */
             load_peak = pct;
             load_peak_ms = fm1_ms;
         }
+        audio_blocks++;
     }
 }
 extern void isr_alnk0(void);
@@ -419,6 +420,58 @@ static int hal_store_write(const void *base, uint32_t total, uint32_t from, uint
             return rc;
     }
     return 0;
+}
+
+/* what keeps itself (src/keep.c): above the store, below 0xDC000 (others keep presets there). A page is written
+ * with the interrupts off, right after the sound's: that leaves the most time until the next block is due. It takes
+ * the chip 1.7 to 2 of a block's 2.9 ms, and a quarter of a page as long as a whole one (measured), so: whole ones */
+#define KEEP_AT 0xC8000u
+_Static_assert(FL_IN(KEEP_AT, KEEP_SIZE, FL_DATA_LO, 0xDC000u), "the kept loop lies in a firmware's own data");
+static int hal_keep_read(void *dst, uint32_t off, uint32_t n)
+{
+    if (!flash_ok || !FL_IN(off, n, 0u, KEEP_SIZE))
+        return -1;
+    return fl_read_safe(KEEP_AT + off, dst, n);
+}
+static void audio_turn(void)              /* until the sound has made its next block */
+{
+    uint32_t n = audio_blocks, t0 = fm1_ticks();
+    while (audio_blocks == n && fm1_ticks() - t0 < 4000u * FM1_TICKS_PER_US)
+        ;
+}
+static int hal_keep_prog(uint32_t off, const uint8_t *src)
+{
+    uint32_t took, f, t0, late = audio_late, us;
+    int rc;
+    if (!flash_ok || (off & 255u) || !FL_IN(off, 256u, 0u, KEEP_SIZE))
+        return -1;
+    audio_turn();
+    f = irq_save();
+    t0 = fm1_ticks();
+    rc = FL_FAR(fl_prog_ram)(KEEP_AT + off, src, 256u, &took);
+    us = (fm1_ticks() - t0) / FM1_TICKS_PER_US;
+    irq_restore(f);
+    if (us > keep_stat[1])
+        keep_stat[1] = us;
+    keep_stat[0]++;
+    audio_turn();                         /* (a block late because of it shows in the next one) */
+    keep_stat[2] += audio_late - late;
+    return rc;
+}
+static int hal_keep_erase(uint32_t off)
+{
+    uint32_t took, f;
+    int rc;
+    if (!flash_ok || (off & 0xFFFu) || !FL_IN(off, 0x1000u, 0u, KEEP_SIZE))
+        return -1;
+    fm1_wdt_feed();
+    f = irq_save();
+    audio_silence();
+    fm1__led_lines(0);                    /* (the scan stands still: no column left bright) */
+    rc = FL_FAR(fl_erase4k_ram)(KEEP_AT + off, &took);
+    irq_restore(f);
+    keep_stat[3]++;
+    return rc;
 }
 
 /* ------------------------------------------------------------ update --- */
