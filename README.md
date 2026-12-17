@@ -4,10 +4,11 @@ A custom firmware for the M-VAVE FM-1. It turns it into an FM synth where every 
 you can watch it move as you play.
 
 - **One button, one page.** Each page has four values, one for each knob, in the knob's colour.
-- **128 sounds to start with**, and room for 128 more from your computer. DX7 sounds work too.
+- **Twenty-one instruments with five versions each** to start with, and room for 128 more sounds from your computer. DX7 sounds work too.
 - **A looper with four tracks.** Each track has its own sound, and your loops save themselves.
 - **Six effects, an arpeggiator and an LFO.**
 - **Keys that feel how hard you play**, and MIDI over USB.
+- **Record it over the USB cable**, straight into a computer.
 
 [![Install on The Firmware Hub](https://img.shields.io/badge/install-The%20Firmware%20Hub-4c9bff?style=for-the-badge)](https://thefirmwarehub.com/firmware/orrery/)
 [![Play it in the browser](https://img.shields.io/badge/play-in%20the%20browser-46dc82?style=for-the-badge)](https://mikato.studio/orrery)
@@ -59,14 +60,37 @@ The effects are distortion, filter, phaser, chorus, delay and reverb.
 
 | Control | What it does |
 |---|---|
-| PRESETS | Picks the sound |
-| ALGORITHM | Changes how the six operators are connected (32 ways) |
+| PRESETS | Picks the instrument, then your own sounds |
+| ALGORITHM | Picks one of the instrument's five versions. On the other pages it changes how the six operators are connected (32 ways) |
 | SELECT | Picks the operator, the effect or the track |
 | SEL | Switches what you picked on or off |
 | MASTER | Volume |
 | OCT− / OCT+ | Octave down or up, both together: back to the middle |
-| hold SAVE | Saves the sound and replaces the one you started from |
+| hold SAVE | Saves an edit. Built-in instruments stay untouched; the first save makes a copy in your sounds |
 | hold FX | All effects off |
+
+## Play a drum kit
+
+Turn **PRESETS** past Space to **21 FM KIT**. On HOME, turn **ALGORITHM** to change all twelve hits together.
+The five versions are **FM KIT** (original), **TIGHT KIT** (short and punchy), **DEEP KIT** (lower and longer),
+**METAL KIT** (bright and biting) and **GLASS KIT** (ringing tones).
+
+HOME follows the last drum struck on the selected track. Play a kick and a hat in turn to see how
+their operator shapes, sizes and orbits differ. The same twelve hits repeat each octave.
+Try **C** and **F♯** together for a kick and closed hat, then **D** for a snare.
+
+| Keys | Hits in order |
+|---|---|
+| C, C♯, D, D♯ | Kick, rim, snare, low cowbell |
+| E, F, F♯, G | Floor tom, low tom, closed hat, mid tom |
+| G♯, A, A♯, B | Pedal hat, high tom, open hat, high cowbell |
+
+A closed or pedal hat cuts off the open hat on that track. **TONE** and effects shape the whole kit.
+Operator and envelope edits change the kick. Hold **SAVE** outside SEQ to make your own copy.
+
+Press **SEQ**, then **REC** and play the kick. Add hats and snare as the loop comes around.
+Each step holds up to four notes and uses the hardest strike for all of them. In step recording,
+a new chord replaces the step. Pick another track with **SELECT** to play a melody over the drums.
 
 ## How to read the picture
 
@@ -94,8 +118,9 @@ Good to know:
 
 ## Your own sounds
 
-- Turn the knobs until you like it, then **hold SAVE**. This replaces the sound you started from.
-- Want a factory sound back? The tool below can do that: `--clear 7` brings back number 7.
+- Turn the knobs until you like it, then **hold SAVE**. Built-in instruments stay as they came; the first save makes a copy in your sounds. Later saves replace that copy.
+- Want an instrument back as it was? The tool below can do that. The five versions of instrument 1 are places 1 to 5, those of
+  instrument 2 are 6 to 10, and so on: `--clear 7` brings back the second version of instrument 2.
 - **DX7 sounds and backups** go through a small tool on your computer. It's in this repository, and new sounds go into the
   free places from 129 to 256:
 
@@ -107,6 +132,18 @@ python3 tools/orrery_load.py --restore my-fm1.json    put them back
 ```
 
 [Everything it can do](docs/technical.md#sounds-from-a-computer).
+
+## Record over USB
+
+Connect the FM-1 to a computer with the USB cable and pick **orrery** as the audio input in your music program. You
+record what the speaker plays, in stereo at 44.1 kHz. MASTER changes how loud it is; at zero, the
+recording is silent too. The first time, your Mac may ask if the accessory may connect: press **Allow**.
+
+On a Mac, if only short blips get recorded: click the orange microphone in the menu bar while your music program is open and
+set **Mic Mode** to **Standard**. Voice Isolation takes music for noise and removes it.
+
+While you record, a changed loop waits for a quiet moment to save itself, so your recording has no gap in it. SAVE
+breathes if that takes long. Stop the loop or the recording, and it's saved.
 
 ## MIDI
 

@@ -51,10 +51,28 @@ static inline uint16_t g_mix(uint16_t bg, uint16_t c, uint32_t a)
     uint32_t b = ((bg & 31u) * (15u - a) + (c & 31u) * a + 7u) / 15u;
     return (uint16_t)(r << 11 | g << 5 | b);
 }
+/* (most of it goes onto black: the last ink's fifteen steps there are kept) */
+static uint16_t ink_c, ink_on[16];
+static void g_ink(uint16_t c)
+{
+    uint32_t a;
+    for (a = 0, ink_c = c; a < 16u; a++)
+        ink_on[a] = g_mix(0, c, a);
+}
 static inline void g_blend(int32_t x, int32_t y, uint16_t c, uint32_t a)
 {
-    if (a && (uint32_t)x < SCR_W && (uint32_t)y < SCR_H)
-        fb[y * SCR_W + x] = a >= 15u ? c : g_mix(fb[y * SCR_W + x], c, a);
+    if (a && (uint32_t)x < SCR_W && (uint32_t)y < SCR_H) {
+        uint16_t *p = &fb[y * SCR_W + x];
+        if (a >= 15u) {
+            *p = c;
+        } else if (!*p) {
+            if (c != ink_c)
+                g_ink(c);
+            *p = ink_on[a];
+        } else if (*p != c) {
+            *p = g_mix(*p, c, a);
+        }
+    }
 }
 /* a line a pixel wide with soft edges (Wu): along its long axis every step inks the two pixels it passes
  * between, each by how near it is */
@@ -82,6 +100,27 @@ static void g_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
             uint32_t f = ((uint32_t)at >> 12) & 15u;
             g_blend(at >> 16, i, c, 15u - f);
             g_blend((at >> 16) + 1, i, c, f);
+        }
+    }
+}
+/* the same between places in sixteenths of a pixel: a curve of short pieces stays smooth, and moves smoothly */
+static void g_line16(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
+{
+    int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y1 - y0 : y0 - y1, t, at, grad, i, steep = dy > dx;
+    if (steep) { t = x0; x0 = y0; y0 = t; t = x1; x1 = y1; y1 = t; }
+    if (x0 > x1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    if (x1 == x0)
+        return;
+    grad = (y1 - y0) * 4096 / (x1 - x0);  /* (Q12 of a pixel a pixel) */
+    i = (x0 + 15) >> 4;                   /* (a pixel belongs to the piece it lies in: where two meet, to one only) */
+    for (at = y0 * 256 + ((i * 16 - x0) * grad >> 4); i * 16 < x1; i++, at += grad) {
+        uint32_t f = ((uint32_t)at >> 8) & 15u;
+        if (steep) {
+            g_blend(at >> 12, i, c, 15u - f);
+            g_blend((at >> 12) + 1, i, c, f);
+        } else {
+            g_blend(i, at >> 12, c, 15u - f);
+            g_blend(i, (at >> 12) + 1, c, f);
         }
     }
 }
@@ -118,11 +157,16 @@ static void g_polar(int32_t cx, int32_t cy, int32_t r, uint32_t ph, int32_t *x, 
 static void g_circle(int32_t cx, int32_t cy, int32_t r, uint16_t c)
 {
     int32_t x;
+    uint32_t yq = (uint32_t)r * 16u;      /* (sixteenths: the root of what is left, which only gets less) */
     if (r < 1)
         return;
     for (x = 0; x * x * 2 <= r * r + r; x++) {
-        uint32_t yq = g_sqrt((uint32_t)(r * r - x * x) << 8), f = yq & 15u;
-        int32_t y = (int32_t)(yq >> 4), k;
+        uint32_t left = (uint32_t)(r * r - x * x) << 8, f;
+        int32_t y, k;
+        while (yq * yq > left)
+            yq--;
+        f = yq & 15u;
+        y = (int32_t)(yq >> 4);
         for (k = 0; k < 2; k++) {
             int32_t yy = y + k;
             uint32_t a = k ? f : 15u - f;
@@ -150,26 +194,79 @@ static void g_arc(int32_t cx, int32_t cy, int32_t r, uint32_t a, uint32_t b, uin
     }
 }
 
+static int32_t clamp15(int32_t a) { return a < 0 ? 0 : a > 15 ? 15 : a; }
 /* a filled circle, its edge soft at the sides */
 static void g_disc(int32_t cx, int32_t cy, int32_t r, uint16_t c)
 {
     int32_t dy;
     if (r <= 8) {                         /* a small one: every pixel by its distance from the middle, so it is round */
         int32_t dx;
+        int32_t in = (r * 16 - 6) * (r * 16 - 6), out = (r * 16 + 8) * (r * 16 + 8);
         for (dy = -r - 1; dy <= r + 1; dy++)
             for (dx = -r - 1; dx <= r + 1; dx++) {
-                int32_t a = r * 16 + 8 - (int32_t)g_sqrt((uint32_t)(dx * dx + dy * dy) << 8);
-                g_blend(cx + dx, cy + dy, c, a < 0 ? 0u : a > 15 ? 15u : (uint32_t)a);
+                int32_t d = (dx * dx + dy * dy) * 256;   /* (the root only at the edge: inside all of it, outside nothing) */
+                if (d < out)
+                    g_blend(cx + dx, cy + dy, c, r && d < in ? 15u : (uint32_t)clamp15(r * 16 + 8 - (int32_t)g_sqrt((uint32_t)d)));
             }
         return;
     }
-    for (dy = -r; dy <= r; dy++) {
-        uint32_t wq = g_sqrt((uint32_t)(r * r - dy * dy) << 8), f = wq & 15u;
-        int32_t w = (int32_t)(wq >> 4);
-        g_rect(cx - w, cy + dy, 2 * w + 1, 1, c);
-        g_blend(cx - w - 1, cy + dy, c, f);
-        g_blend(cx + w + 1, cy + dy, c, f);
+    {
+        uint32_t wq = (uint32_t)r * 16u;  /* (as in g_circle) */
+        for (dy = 0; dy <= r; dy++) {
+            int32_t w, k;
+            while (wq * wq > (uint32_t)(r * r - dy * dy) << 8)
+                wq--;
+            w = (int32_t)(wq >> 4);
+            for (k = dy ? -1 : 1; k <= 1; k += 2) {
+                g_rect(cx - w, cy + k * dy, 2 * w + 1, 1, c);
+                g_blend(cx - w - 1, cy + k * dy, c, wq & 15u);
+                g_blend(cx + w + 1, cy + k * dy, c, wq & 15u);
+            }
+        }
     }
+}
+
+/* A closed outline filled, point by point (sixteenths of a pixel, round (0, 0) at (cx, cy)): g_shape_to for each, the
+ * first again at the end, then g_shape_fill. Every row remembers where the outline crosses its middle; between the
+ * first and the second crossing is inside, between the third and the fourth, and so on. Up to SHAPE_R rows from cy */
+#define SHAPE_R 24
+#define SHAPE_X 14u
+static struct { int16_t x[2 * SHAPE_R + 1][SHAPE_X]; uint8_t n[2 * SHAPE_R + 1]; int32_t px, py; uint8_t open; } shape_at;
+static void g_shape_to(int32_t x, int32_t y)
+{
+    int32_t x0 = shape_at.px, y0 = shape_at.py, x1 = x, y1 = y, row, t;
+    shape_at.px = x;
+    shape_at.py = y;
+    if (!shape_at.open) {
+        shape_at.open = 1;
+        return;
+    }
+    if (y0 > y1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
+    for (row = (y0 + 15) >> 4; row * 16 < y1; row++) {   /* (its upper end counts, its lower one is the next piece's) */
+        uint32_t r = (uint32_t)(row + SHAPE_R), n, k;
+        int32_t at = x0 + (x1 - x0) * (row * 16 - y0) / (y1 - y0);
+        if (r > 2u * SHAPE_R || (n = shape_at.n[r]) >= SHAPE_X)
+            continue;
+        for (k = n; k && shape_at.x[r][k - 1u] > at; k--)
+            shape_at.x[r][k] = shape_at.x[r][k - 1u];
+        shape_at.x[r][k] = (int16_t)at;
+        shape_at.n[r] = (uint8_t)(n + 1u);
+    }
+}
+static void g_shape_fill(int32_t cx, int32_t cy, uint16_t c)
+{
+    uint32_t r, k;
+    for (r = 0; r <= 2u * SHAPE_R; r++) {
+        for (k = 0; k + 1u < shape_at.n[r]; k += 2u) {
+            int32_t a = shape_at.x[r][k], b = shape_at.x[r][k + 1u], x0 = (a + 15) >> 4, x1 = b >> 4, y = cy + (int32_t)r - SHAPE_R;
+            if (x1 >= x0)
+                g_rect(cx + x0, y, x1 - x0 + 1, 1, c);
+            g_blend(cx + x0 - 1, y, c, (uint32_t)(x0 * 16 - a) & 15u);   /* (as much as it reaches into the next pixel) */
+            g_blend(cx + x1 + 1, y, c, (uint32_t)(b - x1 * 16) & 15u);
+        }
+        shape_at.n[r] = 0;
+    }
+    shape_at.open = 0;
 }
 
 /* UI_LOWERCASE: every capital letter drawn small (the labels are written in capitals). The look: Space Mono,

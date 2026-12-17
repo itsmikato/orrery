@@ -7,8 +7,8 @@
   orrery_load.py FILE.syx --to 161          into 161 and on (what is there is replaced; any of 1..256)
   orrery_load.py FILE.syx --only 1,5,9-12   only these of the file
   orrery_load.py FILE.syx --hear 7          play number 7 on the FM-1 without storing it (SAVE keeps it)
-  orrery_load.py --clear 129-160            these places as they were at first: 129..256 empty, 1..128 the
-                                           factory's sounds again
+  orrery_load.py --clear 129-160            these places as they were at first: 1..105 the instruments'
+                                           sounds again, the others empty
 
 FILE: a DX7 cartridge (32 voices, 4104 bytes, or its bare 4096), several of them one after another, or single
 voices (163 bytes). Needs mido with python-rtmidi.
@@ -329,7 +329,7 @@ def main():
         for p in places:
             if not link.ask([5, (p - 1) >> 7, (p - 1) & 127], wait=2.0)[0]:
                 raise SystemExit(f"place {p}: the FM-1 could not do it")
-        print(f"{len(places)} place(s) as at first (129..256 empty, 1..128 the factory's sounds)")
+        print(f"{len(places)} place(s) as at first (1..105 the instruments' sounds, the others empty)")
         return
     extra = None
     if a.set:

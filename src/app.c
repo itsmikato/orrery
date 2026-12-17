@@ -19,8 +19,8 @@
  * LOOP, they go round while the keys play over them). ARP and SEQ go on under the other pages: held, off.
  * PLAY / STOP starts and stops whichever of the two is on (the arpeggiator keeps its notes). FX is lit while
  * any effect is on; held, it switches them all off. SEQ, stopped: REC held empties the pattern. SAVE held
- * while switching on: the factory's sounds again. SAVE held: the sound, with its effects, into a place of
- * place (a factory sound: your first empty one of 129..256; PRESETS picks any of the 256), the patterns and
+ * while switching on: the factory's sounds again. SAVE held: the sound, with its effects, into its place
+ * (a built-in instrument goes to your first empty place in 129..256), the patterns and
  * GLO's settings with it.
  * At power-on the start-up screen for two seconds, or until the first touch. The battery: bottom right. */
 #define Y_LABEL 8                         /* the values' labels (capitals' top) */
@@ -85,15 +85,14 @@ static const page_t PAGES[NPAGES] = {
 };
 
 /* what is kept while the instrument is off: the instrument's settings, the patterns, and 256 places for
- * sounds: 1..128 start as the factory bank; 129..256 are yours, empty until a sound is put there. Any of the
- * 256 can be replaced (SAVE with PRESETS, or from a computer); a computer can also put a factory sound back.
+ * sounds: 1..105 hold the instruments, 106..128 can hold older sounds after migration, 129..256 are yours.
  * The settings and the patterns come first, the sounds after them, so that saving a sound changes only the
  * piece it lies in. */
 #define NSLOTS 256u
 typedef struct {
     uint8_t patch[FP_SIZE];
     int8_t tone, attack, release;
-    uint8_t fx_on;                        /* bit f: effect f is on */
+    uint8_t fx_on;                        /* bits 0..5: effects, bit 6: FM kit */
     uint8_t fx_p[FX_N][3];
     uint8_t used;                         /* one of yours that holds a sound (the factory's: always) */
 } sound_t;
@@ -150,6 +149,7 @@ static struct {
     uint8_t glide;
     int8_t transpose;                     /* semitones */
     uint8_t op_off;                       /* bit i: OP i + 1 is switched off (SEL) */
+    uint8_t kit;                          /* KIT_FLAG or zero */
     uint8_t fx_sel;                       /* FX: the effect SELECT picked */
     uint8_t cursor;                       /* SEQ: the step SELECT picked */
     uint8_t rec, rec_open;                /* SEQ: recording (1 REC: as it is played, 2 STEP: key by key); a step is taking the keys held now */
@@ -188,6 +188,8 @@ static struct {
     uint8_t imp_msg, imp_n, imp_lo, imp_hi; /* 0 loaded (how many, the first and last place), 1 failed, 2 no room, 3 heard */
     int8_t env_dr[6], env_dl[6];          /* each operator's envelope as the sound came: how its second decay differs from
                                            * its first (rate), and the level between them from the held one (app_env_keep) */
+    uint8_t ver[INSTR_N / INSTR_VER];     /* the version each instrument was last in */
+    uint32_t ver_t0;                      /* another sound was just picked: its name larger from then (ms; 0: no) */
     uint32_t pre_t0;                      /* PRESETS just chose another sound: its picture arrives from then (ms; 0: none) */
     uint32_t save_t0, saved_until;        /* SAVE: when it went down (0: up, 1: done); "SAVED" until then */
     uint32_t seq_saved_until;             /* SAVE on the SEQ page: "SEQUENCE SAVED" until then */
@@ -394,6 +396,7 @@ static void app_apply(void)
 {
     uint8_t p[FP_SIZE];
     app_bake(p);
+    p[FP_ALG] |= app.kit;
     syn_set_patch(p, app.tone * 24);
     syn.glide = app.glide;
 }
@@ -415,10 +418,13 @@ static void app_load(uint32_t voice)
     const sound_t *sd;
     uint32_t f;
     app.voice = (uint8_t)(voice % NSLOTS);
-    if (app.voice >= STOCK_VOICES && !store.sound[app.voice].used)
+    if (!store.sound[app.voice].used)
         app.voice = 0;                    /* (an empty place: nothing to load) */
+    if (app.voice < INSTR_N)
+        app.ver[app.voice / INSTR_VER] = app.voice % INSTR_VER;
     sd = &store.sound[app.voice];
     memcpy(app.base, sd->patch, FP_SIZE);
+    app.kit = sd->fx_on & KIT_FLAG;
     app.tone = sd->tone;
     app.attack = sd->attack;
     app.release = sd->release;
@@ -441,7 +447,7 @@ static void kept_from_hands(kept_t *e)
     e->s.tone = app.tone;
     e->s.attack = app.attack;
     e->s.release = app.release;
-    e->s.fx_on = 0;
+    e->s.fx_on = app.kit;
     for (f = 0; f < FX_N; f++)
         e->s.fx_on |= (uint8_t)((fx.on[f] ? 1u : 0u) << f);
     memcpy(e->s.fx_p, fx.p, sizeof e->s.fx_p);
@@ -453,6 +459,7 @@ static void kept_to_hands(const kept_t *e)
 {
     uint32_t f;
     memcpy(app.base, e->s.patch, FP_SIZE);
+    app.kit = e->s.fx_on & KIT_FLAG;
     app.tone = e->s.tone;
     app.attack = e->s.attack;
     app.release = e->s.release;
@@ -467,6 +474,7 @@ static void trk_sound(uint32_t t)
 {
     uint8_t p[FP_SIZE];
     sound_bake(p, trk[t].s.patch, trk[t].s.attack, trk[t].s.release, trk[t].op_off);
+    p[FP_ALG] |= trk[t].s.fx_on & KIT_FLAG;
     syn_set_track(1u + t, p, trk[t].s.tone * 24);
     fx_set_track(1u + t, trk[t].s.fx_on, trk[t].s.fx_p);   /* and its own effects, as its sound has them */
 }
@@ -593,6 +601,12 @@ static void loop_tick(void)
         return;
     if (keep.busy) {
         int rc;
+        /* a page stops the cable too, for a packet or two: while a computer records, only where nothing sounds (or
+         * once it stops), so a recording has no gap in it */
+        if (hal_recorded() && (int32_t)(now - app.loud_ms) <= 50) {
+            loop.begun = now | 1u;        /* (the wait for a better moment, below, starts when this one is over) */
+            return;
+        }
         /* a page takes the sound up to 2 of a block's 2.9 ms: while the sound itself needs much of it, a later
          * moment is better; but not for ever */
         if ((hal_load() & 255u) > LOOP_LOAD && now - loop.begun < LOOP_LONGEST)
@@ -603,7 +617,7 @@ static void loop_tick(void)
         return;
     }
     /* (while the start-up screen shows, all that is done with; later only when room gets short: the lights blink) */
-    if (now - loop.erased >= 100u && !play.playing && !app.keys &&
+    if (now - loop.erased >= 100u && !play.playing && !app.keys && !(hal_recorded() && keep_free() > 1u) &&
         (splash ? (int32_t)(now - app.loud_ms) > 50 :   /* (signed: the sound's interrupt may say it later than now was read) */
          keep_free() <= 4u && (int32_t)(now - app.loud_ms) > (int32_t)LOOP_QUIET && (int32_t)(now - app.touched) > (int32_t)LOOP_QUIET)) {
         loop.erased = now;
@@ -696,18 +710,29 @@ static int store_put(uint32_t from, uint32_t n)
 
 /* SAVE: the sound, with its effects, into place dst (the place it is in); the
  * settings and the patterns with it. Only the pieces of the store those lie in are written */
+static int place_is_first(uint32_t k);
 static void app_save(uint32_t dst)
 {
     sound_t *sd;
     uint32_t f;
     if (dst >= NSLOTS)
         return;
+    /* A built-in instrument is a starting point, not the user's storage. Keep it as it came and
+     * make the first edit a user sound; later saves then replace that copy in place. */
+    if (place_is_first(dst)) {
+        for (dst = STOCK_VOICES; dst < NSLOTS && store.sound[dst].used; dst++)
+            ;
+        if (dst == NSLOTS) {
+            app_say("NO SPACE", C_RED);
+            return;
+        }
+    }
     sd = &store.sound[dst];
     memcpy(sd->patch, app.base, FP_SIZE);
     sd->tone = app.tone;
     sd->attack = app.attack;
     sd->release = app.release;
-    sd->fx_on = 0;
+    sd->fx_on = app.kit;
     for (f = 0; f < FX_N; f++)
         sd->fx_on |= (uint8_t)((fx.on[f] & 1u) << f);
     memcpy(sd->fx_p, fx.p, sizeof fx.p);
@@ -724,17 +749,95 @@ static void app_save(uint32_t dst)
     }
 }
 
-/* the 128 factory sounds, every effect off at its usual settings; none of yours, no patterns */
+/* a place as it is at first: one of the instruments' holds its sound, any other none */
+static void place_first(uint32_t k)
+{
+    sound_t *sd = &store.sound[k];
+    memset(sd, 0, sizeof *sd);
+    if (k >= INSTR_N)
+        return;
+    syn_unpack(sd->patch, INSTR_VMEM[k]);
+    sd->fx_on = INSTR_FX[k].on | (k >= KIT_FIRST ? KIT_FLAG : 0u);
+    memcpy(sd->fx_p, INSTR_FX[k].p, sizeof sd->fx_p);
+    sd->used = 1;
+}
+/* the instruments; none of yours, no patterns */
 static void store_factory(void)
 {
     uint32_t i;
     memset(&store, 0, sizeof store);
     fx_init();
+    for (i = 0; i < INSTR_N; i++)
+        place_first(i);
+}
+
+/* Place k holds a sound of M-VAVE's bank, as it came. (Up to 1.3 the first 128 places were that bank.) */
+static int place_is_stock(uint32_t k)
+{
+    uint8_t p[FP_SIZE];
+    const sound_t *sd = &store.sound[k];
+    syn_unpack(p, STOCK_VMEM[k]);
+    return !memcmp(p, sd->patch, FP_SIZE) && !sd->tone && !sd->attack && !sd->release && !sd->fx_on;
+}
+/* ... or one of ours, as it came */
+static int place_is_first(uint32_t k)
+{
+    uint8_t p[FP_SIZE];
+    if (k >= KIT_FIRST && k < INSTR_N)
+        return (store.sound[k].fx_on & KIT_FLAG) && !memcmp(drum[(k - KIT_FIRST) * KIT_N], store.sound[k].patch, FP_SIZE);
+    if (k >= INSTR_N)
+        return 0;
+    syn_unpack(p, INSTR_VMEM[k]);
+    return !memcmp(p, store.sound[k].patch, FP_SIZE);
+}
+/* A store from then: the instruments take its first places. Nothing of yours goes: a sound of the bank that was
+ * changed, or that a track or the keys play, moves to your next empty place (none there: any empty one; none at all:
+ * it stays, and that instrument is missing). Returns 0: it is not from then. In the first 128 places such a store has
+ * every one in use, one of ours hardly any after the instruments */
+static int store_renew(void)
+{
+    uint32_t i, t, k, n = 0;
+    for (i = KIT_FIRST; i < STOCK_VOICES; i++)
+        n += store.sound[i].used == 1u && !place_is_first(i);
+    if (n <= (STOCK_VOICES - KIT_FIRST) / 2u)
+        return 0;
     for (i = 0; i < STOCK_VOICES; i++) {
-        syn_unpack(store.sound[i].patch, STOCK_VMEM[i]);
-        memcpy(store.sound[i].fx_p, fx.p, sizeof fx.p);
-        store.sound[i].used = 1;
+        uint32_t wanted = i == store.voice;
+        for (t = 0; t < SEQ_TRACKS && store.trk.magic == TRK_MAGIC; t++)
+            wanted |= store.trk.t[t].s.used == 1u && store.trk.t[t].voice == i;
+        if (!wanted && place_is_stock(i))
+            store.sound[i].used = 0;
     }
+    for (i = 0; i < STOCK_VOICES; i++) {
+        if (!store.sound[i].used || place_is_first(i))
+            continue;
+        for (k = STOCK_VOICES; k < NSLOTS && store.sound[k].used; k++)
+            ;
+        if (k == NSLOTS && i < INSTR_N)
+            for (k = INSTR_N; k < STOCK_VOICES && store.sound[k].used; k++)
+                ;
+        if (k == NSLOTS || store.sound[k].used)
+            continue;
+        store.sound[k] = store.sound[i];
+        store.sound[i].used = 0;
+        if (store.voice == i)
+            app.voice = (uint8_t)k;       /* (for app_init: what is in the hands went there) */
+    }
+    for (i = 0; i < STOCK_VOICES; i++)
+        if (!store.sound[i].used)
+            place_first(i);
+    return 1;
+}
+/* where a kept sound is from: its place v, if what is there has its name; else the place that has (the sound moved) */
+static uint8_t place_named(uint32_t v, const uint8_t *patch)
+{
+    uint32_t i;
+    for (i = 0; i <= NSLOTS; i++) {
+        uint32_t k = i ? i - 1u : v;
+        if (store.sound[k].used == 1u && !memcmp(store.sound[k].patch + FP_NAME, patch + FP_NAME, 10))
+            return (uint8_t)k;
+    }
+    return (uint8_t)v;
 }
 
 /* what the layout before left: every sound that is not the factory's any more goes to a place of yours, in
@@ -747,7 +850,13 @@ static int store_migrate(void)
     uint32_t i, next = STOCK_VOICES, from = 0;
     if (hal_store_read(&tail, OLD_AT(tail), sizeof tail))
         return -1;
-    store_factory();
+    memset(&store, 0, sizeof store);
+    fx_init();
+    for (i = 0; i < STOCK_VOICES; i++) {  /* (the bank as it was then; store_renew puts the instruments there) */
+        syn_unpack(store.sound[i].patch, STOCK_VMEM[i]);
+        memcpy(store.sound[i].fx_p, fx.p, sizeof fx.p);
+        store.sound[i].used = 1;
+    }
     for (i = 0; i < STOCK_VOICES && next < NSLOTS; i++) {
         if (hal_store_read(&old, OLD_AT(sound) + i * (uint32_t)sizeof old, sizeof old))
             return -1;
@@ -775,6 +884,31 @@ static int store_migrate(void)
     store.voice = (uint8_t)(from ? from : tail.voice % STOCK_VOICES);
     store.magic = STORE_MAGIC;
     return store_put(0, sizeof store);
+}
+
+/* the number a sound goes by on the screen: its instrument's (1..20), or your place's (129..) */
+static int32_t voice_number(void) { return app.voice < INSTR_N ? (int32_t)(app.voice / INSTR_VER) + 1 : (int32_t)app.voice + 1; }
+/* PRESETS a click on: the instruments, each in the version it was last in, then the places of yours in use */
+static uint32_t preset_step(int up)
+{
+    uint32_t v = app.voice, n;
+    if (v < INSTR_N)
+        v = v / INSTR_VER * INSTR_VER + (up ? INSTR_VER - 1u : 0u);
+    for (n = 0; n < NSLOTS; n++) {
+        v = (v + (up ? 1u : NSLOTS - 1u)) % NSLOTS;
+        if (v < INSTR_N && store.sound[v / INSTR_VER * INSTR_VER + app.ver[v / INSTR_VER]].used)
+            return v / INSTR_VER * INSTR_VER + app.ver[v / INSTR_VER];
+        if (store.sound[v].used)
+            return v;
+    }
+    return app.voice;
+}
+/* the sound just picked, to the computer: bank select and program change, as they come in (app_midi) */
+static void voice_out(void)
+{
+    hal_midi_out(0xB0u, 0, app.voice >> 7);
+    hal_midi_out(0xB0u, 32, 0);
+    hal_midi_out(0xC0u, app.voice & 127u, 0);
 }
 
 /* the operators' orbits (draw_sound): how wide, the tilt; the middle's height; how far all have gone round; which one draws the line */
@@ -806,7 +940,7 @@ static void app_midi(uint32_t status, uint32_t d1, uint32_t d2)
         app.bank_lo = (uint8_t)d2;
     else if (st == 0xC0u) {
         v = ((uint32_t)app.bank_hi + app.bank_lo) * 128u + d1;   /* (a DAW sends both, one of them 0) */
-        if (v >= NSLOTS || v == app.voice || (v >= STOCK_VOICES && !store.sound[v].used))
+        if (v >= NSLOTS || v == app.voice || !store.sound[v].used)
             return;
         if (!app.still) {                 /* it arrives as with PRESETS, from the side its number lies on */
             app.pre_t0 = hal_ms() | 1u;
@@ -828,7 +962,7 @@ static void app_midi(uint32_t status, uint32_t d1, uint32_t d2)
  *   07 ..as 02.. x[22] xs  the same with the sound's own settings after the voice: TONE, ATTACK, RELEASE (each
  *                       + 64), the effects that are on (bit f: effect f), every effect's three values; xs: their
  *                       check, as cs
- *   05 ph pl            that place as it was at first: one of 129..256 empty, one of 1..128 the factory's sound
+ *   05 ph pl            that place as it was at first: one of the instruments' (1..100) its sound, any other empty
  *   06                  nothing: only the answer
  *   09 i                what is pattern i (0..15), or with i = 7F the instrument's settings? Answered with
  *                         7D 'o' 'r' 'b' 7D i d[..] cs    a pattern: its 16 steps (notes n, silenced, four notes)
@@ -876,7 +1010,7 @@ static void sound_x(uint8_t *x, const sound_t *sd)
     x[0] = (uint8_t)(sd->tone + 64);
     x[1] = (uint8_t)(sd->attack + 64);
     x[2] = (uint8_t)(sd->release + 64);
-    x[3] = sd->fx_on & ((1u << FX_N) - 1u);
+    x[3] = sd->fx_on & (((1u << FX_N) - 1u) | KIT_FLAG);
     for (f = 0; f < FX_N; f++)
         for (j = 0; j < 3u; j++)
             x[4u + f * 3u + j] = sd->fx_p[f][j] & 127u;
@@ -887,7 +1021,7 @@ static void x_sound(sound_t *sd, const uint8_t *x)
     sd->tone = (int8_t)clampi((int32_t)x[0] - 64, VALUES[V_TONE].lo, VALUES[V_TONE].hi);
     sd->attack = (int8_t)clampi((int32_t)x[1] - 64, VALUES[V_ATTACK].lo, VALUES[V_ATTACK].hi);
     sd->release = (int8_t)clampi((int32_t)x[2] - 64, VALUES[V_RELEASE].lo, VALUES[V_RELEASE].hi);
-    sd->fx_on = x[3] & ((1u << FX_N) - 1u);
+    sd->fx_on = x[3] & (((1u << FX_N) - 1u) | KIT_FLAG);
     for (f = 0; f < FX_N; f++)
         for (j = 0; j < 3u; j++)
             sd->fx_p[f][j] = (uint8_t)clampi(x[4u + f * 3u + j], 0, !j && (f == FX_FILTER || f == FX_REVERB) ? 2 : 100);
@@ -942,7 +1076,7 @@ static uint32_t imp_end(uint32_t n)       /* 1 loaded, 0 failed, 2 no room */
             sd->tone = (int8_t)clampi((int32_t)x[0] - 64, VALUES[V_TONE].lo, VALUES[V_TONE].hi);
             sd->attack = (int8_t)clampi((int32_t)x[1] - 64, VALUES[V_ATTACK].lo, VALUES[V_ATTACK].hi);
             sd->release = (int8_t)clampi((int32_t)x[2] - 64, VALUES[V_RELEASE].lo, VALUES[V_RELEASE].hi);
-            sd->fx_on = x[3] & ((1u << FX_N) - 1u);
+            sd->fx_on = x[3] & (((1u << FX_N) - 1u) | KIT_FLAG);
             for (f = 0; f < FX_N; f++)
                 for (j = 0; j < 3u; j++)
                     sd->fx_p[f][j] = (uint8_t)clampi(x[4u + f * 3u + j], 0,
@@ -979,6 +1113,7 @@ static void app_sysex(const uint8_t *p, uint32_t n)
         break;
     case 1:
         if (n == 5u + 129u && imp_voice_ok(p + 5)) {
+            app.kit = 0;
             syn_unpack(app.base, p + 5);
             syn_tidy(app.base);
             app.tone = app.attack = app.release = 0;
@@ -1024,12 +1159,9 @@ static void app_sysex(const uint8_t *p, uint32_t n)
             k = (uint32_t)p[5] << 7 | p[6];
             if (k < NSLOTS) {
                 ok = 1;
-                if (k < STOCK_VOICES) {   /* one of the first 128: the factory's sound again */
+                if (k < INSTR_N) {        /* one of the instruments: as it came */
                     sound_t *sd = &store.sound[k];
-                    memset(sd, 0, sizeof *sd);
-                    syn_unpack(sd->patch, STOCK_VMEM[k]);
-                    memcpy(sd->fx_p, FX_USUAL, sizeof sd->fx_p);
-                    sd->used = 1;
+                    place_first(k);
                     if (app.voice == k)
                         app_load(k);
                     ok = !store_put((uint32_t)((uint8_t *)sd - (uint8_t *)&store), sizeof *sd);
@@ -1060,7 +1192,7 @@ static void app_sysex(const uint8_t *p, uint32_t n)
                 x[0] = (uint8_t)(sd->tone + 64);
                 x[1] = (uint8_t)(sd->attack + 64);
                 x[2] = (uint8_t)(sd->release + 64);
-                x[3] = sd->fx_on & ((1u << FX_N) - 1u);
+                x[3] = sd->fx_on & (((1u << FX_N) - 1u) | KIT_FLAG);
                 for (f = 0; f < FX_N; f++)
                     for (j = 0; j < 3u; j++)
                         x[4u + f * 3u + j] = sd->fx_p[f][j] & 127u;
@@ -1093,6 +1225,20 @@ static void app_sysex(const uint8_t *p, uint32_t n)
             r[0] = 0x7D; r[1] = 'o'; r[2] = 'r'; r[3] = 'b'; r[4] = 0x7D;
             r[5] = p[5];
             for (q = 0; q < 2u; q++) {
+                r[6 + 3 * q] = (uint8_t)(v[q] >> 14 & 127u);
+                r[7 + 3 * q] = (uint8_t)(v[q] >> 7 & 127u);
+                r[8 + 3 * q] = (uint8_t)(v[q] & 127u);
+            }
+            hal_sysex_out(r, sizeof r);
+            break;
+        }
+        if (n == 6u && p[5] == 0x73u) {   /* the recording over USB: hal_record_stat's nine */
+            uint8_t r[6 + 9 * 3];
+            uint32_t v[9], q;
+            hal_record_stat(v);
+            r[0] = 0x7D; r[1] = 'o'; r[2] = 'r'; r[3] = 'b'; r[4] = 0x7D;
+            r[5] = p[5];
+            for (q = 0; q < 9u; q++) {
                 r[6 + 3 * q] = (uint8_t)(v[q] >> 14 & 127u);
                 r[7 + 3 * q] = (uint8_t)(v[q] >> 7 & 127u);
                 r[8 + 3 * q] = (uint8_t)(v[q] & 127u);
@@ -1306,9 +1452,10 @@ static void app_sysex(const uint8_t *p, uint32_t n)
 static void app_init(void)
 {
     static loop_t l, stored;
-    uint32_t i, ours;
+    uint32_t i, ours, renewed = 0, voice;
     memset(&app, 0, sizeof app);
     memset(&syn, 0, sizeof syn);
+    kit_init();
     syn.master = 700;
     play_init();
     fx_init();
@@ -1322,17 +1469,12 @@ static void app_init(void)
     } else {
         store_whole = 1;
         /* a place that is neither in use nor empty was never written (a store of which only pieces went into the
-         * flash, before store_put): a factory place gets its sound back, one of yours is empty. All of it is
+         * flash, before store_put): an instrument's gets its sound back, any other is empty. All of it is
          * written at the next save */
         for (i = 0; i < NSLOTS; i++) {
-            if (store.sound[i].used == 1u || (i >= STOCK_VOICES && !store.sound[i].used))
+            if (store.sound[i].used == 1u || (i >= INSTR_N && !store.sound[i].used))
                 continue;
-            memset(&store.sound[i], 0, sizeof store.sound[i]);
-            if (i < STOCK_VOICES) {
-                syn_unpack(store.sound[i].patch, STOCK_VMEM[i]);
-                memcpy(store.sound[i].fx_p, FX_USUAL, sizeof store.sound[i].fx_p);
-                store.sound[i].used = 1;
-            }
+            place_first(i);
             store_whole = 0;
         }
         for (i = 0; i < NSLOTS; i++)      /* (a store from before every sound was put in range on its way in) */
@@ -1347,7 +1489,23 @@ static void app_init(void)
         loop_to_store(&l);
     else if (keep.head.base == keep_crc(0, &stored, sizeof stored))
         keep.head.base = ~keep.head.base;   /* (this store's, but it cannot be read: not what comes back) */
+    voice = store.voice;
     if (store.magic == STORE_MAGIC) {
+        app.voice = store.voice;
+        /* Retire only the exact standalone factory kit. Leave edits and unrelated
+         * imports in 128 intact. Track snapshots follow their names below. */
+        if (store.sound[127].used && place_is_first(KIT_FIRST) &&
+            !memcmp(&store.sound[127], &store.sound[KIT_FIRST], sizeof(sound_t)) &&
+            !store.sound[KIT_FIRST].tone && !store.sound[KIT_FIRST].attack &&
+            !store.sound[KIT_FIRST].release && store.sound[KIT_FIRST].fx_on == KIT_FLAG &&
+            !memcmp(store.sound[KIT_FIRST].fx_p, FX_USUAL, sizeof store.sound[KIT_FIRST].fx_p)) {
+            place_first(127);
+            if (app.voice == 127u)
+                app.voice = KIT_FIRST;
+            store_whole = 0;
+        }
+        renewed = (uint32_t)store_renew();
+        voice = app.voice;
         memcpy(play.pat, store.pat, sizeof play.pat);
         for (i = 0; i < SEQ_PATTERNS; i++) {
             if (i >= SEQ_TRACKS)          /* (what is left of sixteen patterns: nothing plays them; gone at the next SAVE) */
@@ -1383,6 +1541,8 @@ static void app_init(void)
             trk[t].s.used = trk[t].s.used == 1u;
             if (trk[t].s.used)            /* (one not in use stays as it was kept: nothing to write again) */
                 syn_tidy(trk[t].s.patch);
+            if (trk[t].s.used)
+                trk[t].voice = place_named(trk[t].voice, trk[t].s.patch);
             if (((store.trk.own >> t) & 1u) && trk[t].s.used && t != play.pattern) {
                 play.own |= (uint8_t)(1u << t);
                 trk_sound(t);
@@ -1390,20 +1550,26 @@ static void app_init(void)
         }
     }
     seq_relen();
-    app_load(store.magic == STORE_MAGIC && (store.voice < STOCK_VOICES || store.sound[store.voice].used) ? store.voice : 0);
+    app_load(store.magic == STORE_MAGIC ? voice : 0);
     if (store.magic == STORE_MAGIC && store.trk.magic == TRK_MAGIC && store.trk.spare[0] == 1u &&
         store.trk.t[play.pattern].s.used == 1u) {   /* the sound that was in the hands, as it was (not only its place's) */
         kept_t e;
         memcpy(&e, &store.trk.t[play.pattern], sizeof e);
         syn_tidy(e.s.patch);
-        if (e.voice < STOCK_VOICES || store.sound[e.voice].used) {
+        e.voice = place_named(e.voice, e.s.patch);
+        if (store.sound[e.voice].used) {
             kept_to_hands(&e);
             app_env_keep();
             app_apply();
         }
     }
-    if (ours)
+    if (renewed) {                        /* (all of it as it is now, the loop that kept itself too: places have moved) */
+        store_settings();
+        store_whole = 0;
+        loop_saved(!store_put(0, sizeof store));
+    } else if (ours) {
         loop_to_store(&stored);
+    }
     app.boot_until = hal_ms() + SPLASH_MS;
     app.boot_ms = hal_ms();
     app.reset_watch = 1;
@@ -1479,6 +1645,9 @@ static int take_back(void)                /* 1: done */
 static void app_record(uint32_t note, uint32_t vel)
 {
     seq_step_t *st;
+    int layer = app.kit && play.playing;
+    if (layer)
+        app.rec_open = 0;                 /* a held hat must not pull the next kick back to its step */
     if (!app.rec_open)                    /* (a chord stays in the step its first key went into) */
         app.rec_step = (uint8_t)(play.playing ? seq_live_step(play.pattern) : app.cursor);
     if (!app.rec_open)
@@ -1486,9 +1655,18 @@ static void app_record(uint32_t note, uint32_t vel)
     st = seq_step(play.pattern, app.rec_step);
     if (!app.rec_open) {
         take_begin();
-        st->n = 0;
+        if (!layer)
+            st->n = 0;
         st->off = 0;
         app.rec_open = 1;
+    }
+    if (layer) {                          /* overdub the other drums on the next pass */
+        for (uint32_t i = 0; i < step_n(st); i++)
+            if (st->note[i] == note) {
+                if (vel > step_vel(st))
+                    st->n = (uint8_t)(step_n(st) | step_level(vel) << 3);
+                return;
+            }
     }
     if (step_n(st) < 4u) {                /* a step has one strength: its hardest key's */
         uint32_t n = step_n(st), lv = !n || vel > step_vel(st) ? step_level(vel) : st->n >> 3;
@@ -1580,10 +1758,8 @@ static void app_input(void)
             app_say("CLEARED", C_ORANGE);
         }
     }
-    /* SAVE, held 0.7 s: the sound as it is now goes into the place it is in, over what was there. Every one of
-     * the 256 places is a sound to change and keep; there is nothing to choose. On the SEQ page SAVE is the
-     * tracks': they are stored as they are, with their sounds and the instrument's settings, and no sound goes
-     * into a place */
+    /* Hold SAVE for 0.7 s. On SEQ only the tracks and settings are stored. Elsewhere
+     * app_save also stores the sound, copying a built-in instrument to a free place. */
     if (!(in.buttons & (1u << B_SAVE))) {
         app.save_t0 = 0;
     } else if (!app.save_t0) {
@@ -1757,7 +1933,7 @@ static void app_input(void)
     if (play.shift != (int8_t)(12 * app.octave + app.transpose)) {
         play.shift = (int8_t)(12 * app.octave + app.transpose);
         for (k = 0; k < NKEYS; k++)       /* the notes held under the keys move with it */
-            if (((app.keys >> k) & 1u) && app.key_live[k]) {
+            if (!app.kit && ((app.keys >> k) & 1u) && app.key_live[k]) {
                 uint8_t to = (uint8_t)clampi(KEY_LOWEST + (int32_t)k + play.shift, 0, 127);
                 syn_move(app.key_note[k], to);
                 app.key_note[k] = to;
@@ -1766,13 +1942,17 @@ static void app_input(void)
     for (k = 0; k < NKEYS; k++) {
         uint32_t bit = 1u << k;
         if ((in.keys & bit) && !(app.keys & bit)) {
-            app.key_note[k] = (uint8_t)clampi(KEY_LOWEST + (int32_t)k + play.shift, 0, 127);
+            app.key_note[k] = (uint8_t)clampi(KEY_LOWEST + (int32_t)k + (app.kit ? 0 : play.shift), 0, 127);
             app.glo_key = (int8_t)((int32_t)k - NKEYS / 2);
             app.glo_key_ms = hal_ms() | 1u;
             app.key_live[k] = !(play.mode == PM_ARP && play.hold != 2u);
             if (!app.key_live[k]) {
                 play_arp_key(KEY_LOWEST + k, in.vel[k] ? in.vel[k] : 100u, 1);
             } else {
+                if (app.kit) {
+                    app.note = pads[app.key_note[k] % 12u].label;
+                    app.note_until = hal_ms() + 450u;
+                }
                 syn_note(app.key_note[k], in.vel[k] ? in.vel[k] : 100u);   /* as hard as it was struck */
                 if (play.mode == PM_SEQ && app.rec) {
                     if (app.rec == 1u && !play.playing) {   /* REC was waiting: the loop starts with this key */
@@ -1797,7 +1977,7 @@ static void app_input(void)
     if (app.keys && !in.keys) {           /* the last key up */
         if (app.rec_open) {
             app.rec_open = 0;
-            if (play.playing) {           /* played into the loop: the step's notes last as long as they were held */
+            if (play.playing && !app.kit) {   /* played into the loop: the step's notes last as long as they were held */
                 seq_step_t *st = seq_step(play.pattern, app.rec_step);
                 st->off = (uint8_t)((st->off & 1u) | (seq_held_steps(play.pattern, app.rec_from) - 1u) << 1);
             }
@@ -1807,21 +1987,26 @@ static void app_input(void)
     }
     app.keys = in.keys;
 
-    if (in.enc[EN_PRESET]) {              /* PRESETS: the next place that holds a sound (yours come after the factory's) */
-        uint32_t v = app.voice;
-        do
-            v = (v + (in.enc[EN_PRESET] > 0 ? 1u : NSLOTS - 1u)) % NSLOTS;
-        while (v >= STOCK_VOICES && !store.sound[v].used);
-        app_load(v);
-        hal_midi_out(0xB0u, 0, app.voice >> 7);   /* and outside: bank select and program change, as they come in (app_midi) */
-        hal_midi_out(0xB0u, 32, 0);
-        hal_midi_out(0xC0u, app.voice & 127u, 0);
+    if (in.enc[EN_PRESET]) {              /* PRESETS: the next instrument, in the version it was last in; after them your sounds */
+        app_load(preset_step(in.enc[EN_PRESET] > 0));
+        voice_out();
+        app.ver_t0 = hal_ms() | 1u;
         if (!app.still) {                 /* the new sound arrives: its operators open out from the middle, swinging in */
             app.pre_t0 = hal_ms() | 1u;   /* the way the knob went, and its number stands in the ring for a moment */
             orbits_enter(in.enc[EN_PRESET] > 0 ? -1 : 1);
         }
     }
-    if (in.enc[EN_ALGO]) {
+    if (in.enc[EN_ALGO] && app.page == PG_HOME && app.voice < INSTR_N) {   /* ALGORITHM on HOME: the instrument's next version */
+        uint32_t fam = app.voice / INSTR_VER, ver = app.voice % INSTR_VER;
+        do
+            ver = (ver + (in.enc[EN_ALGO] > 0 ? 1u : INSTR_VER - 1u)) % INSTR_VER;
+        while (!store.sound[fam * INSTR_VER + ver].used);
+        app_load(fam * INSTR_VER + ver);
+        voice_out();
+        app.ver_t0 = hal_ms() | 1u;
+        if (!app.still)
+            app.push = clampi(app.push + (in.enc[EN_ALGO] > 0 ? ORBIT_PUSH : -ORBIT_PUSH), -3 * ORBIT_PUSH, 3 * ORBIT_PUSH);
+    } else if (in.enc[EN_ALGO]) {         /* else the sound's own: how its operators are wired */
         app.base[FP_ALG] = (uint8_t)(((app.base[FP_ALG] & 31u) + (in.enc[EN_ALGO] > 0 ? 1u : 31u)) % 32u);   /* round: 32 is next to 1 */
         app.alg_until = hal_ms() + 1000u;
         if (!app.still)                   /* the operators are pushed along their orbits, the way the knob went, and swing back */
@@ -1947,16 +2132,17 @@ static void draw_body(int32_t cx, int32_t cy, int32_t r, uint32_t freq100, uint3
 /* The inside of an operator's shape, out to rf of its r: the same waves, smaller (what sounds lights the shape up) */
 static void draw_body_fill(int32_t cx, int32_t cy, int32_t r, int32_t rf, uint32_t freq100, uint32_t turn, uint16_t c)
 {
-    int32_t amp = (r >= 10 ? 3 : 2) * rf / r, seg = clampi(rf * 12, 32, 240), k, x, y;
+    int32_t amp = (r >= 10 ? 3 : 2) * 16 * rf / r, seg = clampi((int32_t)(freq100 > 1200u ? 12u : freq100 / 100u + 1u) * 10, 36, 120), k;
     uint32_t step = 0xFFFFFFFFu / (uint32_t)seg, wave = step / 100u * (freq100 > 1200u ? 1200u : freq100);
-    for (k = 0; k < seg; k++) {           /* (spokes from the middle, close enough to leave no gaps) */
-        int32_t a = amp * 256, edge = k < seg - k ? k : seg - k;
+    for (k = 0; k <= seg; k++) {
+        int32_t a = amp * 64, edge = k < seg - k ? k : seg - k, at;
+        uint32_t ph = step * (uint32_t)(k % seg);
         if (freq100 % 100u && edge < seg / 6)             /* (as the outline: flat at the top) */
             a = a * edge / (seg / 6);
-        g_polar(cx, cy, rf + g_sin(wave * (uint32_t)k + turn) / 256 * a / 32768, step * (uint32_t)k, &x, &y);
-        g_line(cx, cy, x, y, c);
-        g_line(cx + 1, cy, x + 1, y, c);  /* (twice, a pixel apart: solid to the edge) */
+        at = rf * 16 + 6 + (g_sin(wave * (uint32_t)k + turn) / 64 * a >> 15);   /* (1/16 px; the lines' own half width) */
+        g_shape_to(g_sin(ph) * at >> 15, -(g_sin(ph + 0x40000000u) * at) >> 15);
     }
+    g_shape_fill(cx, cy, c);
 }
 
 /* an operator's frequency, in hundredths of the note's: RATIO x (1 + FINE / 100), as the synth has it (RATIO 0 is a half) */
@@ -2018,12 +2204,109 @@ static void orbits_turn(int alone)
         orb.turn -= (uint32_t)((int32_t)orb.turn / 6);
 }
 /* a place on operator i's orbit: the phase from the top, clockwise; in: how far the sound has arrived (0..256) */
-static void orbit_at(uint32_t i, uint32_t ph, int32_t in, int32_t *x, int32_t *y)
+static void orbit_at16(uint32_t i, uint32_t ph, int32_t in, int32_t out, int32_t *x, int32_t *y)   /* out: and so far outside it; sixteenths of a pixel */
 {
-    int32_t u = g_sin(ph) * (orb.a[i] * in / 4096) / 32768, v = -(g_sin(ph + 0x40000000u) * (orb.b[i] * in / 4096) / 32768);
+    int32_t u = g_sin(ph) * (orb.a[i] * in / 4096 + out) / 32768, v = -(g_sin(ph + 0x40000000u) * (orb.b[i] * in / 4096 + out) / 32768);
     int32_t c = g_sin(orb.tilt + 0x40000000u), s = g_sin(orb.tilt);
-    *x = PIC_CX + (u * (c / 16) - v * (s / 16)) / 32768;   /* (u, v: sixteenths of a pixel) */
-    *y = orb.cy + (u * (s / 16) + v * (c / 16)) / 32768;
+    *x = PIC_CX * 16 + (u * c - v * s) / 32768;
+    *y = orb.cy * 16 + (u * s + v * c) / 32768;
+}
+static void orbit_at(uint32_t i, uint32_t ph, int32_t in, int32_t out, int32_t *x, int32_t *y)
+{
+    orbit_at16(i, ph, in, out, x, y);
+    *x = (*x + 8) >> 4;
+    *y = (*y + 8) >> 4;
+}
+
+/* Operator i's orbit, all the way round in 120 pieces, swinging as far as swing is loud: orbit_at16 and look_swing
+ * for all of its places at once (no division, the sines from a table made once) */
+#define ORBIT_PTS 120u
+static void draw_orbit(uint32_t i, int32_t in, int32_t swing, uint16_t col)
+{
+    static int16_t sine[ORBIT_PTS];
+    static uint8_t made;
+    const look_t *l = look.now;
+    int32_t c = g_sin(orb.tilt + 0x40000000u) >> 3, s = g_sin(orb.tilt) >> 3;   /* (Q12) */
+    int32_t a = orb.a[i] * in / 4096, b = orb.b[i] * in / 4096, far = 0, x, y, px = 0, py = 0;
+    uint32_t j, w = 0, on;
+    if (!made)
+        for (made = 1, j = 0; j < ORBIT_PTS; j++)
+            sine[j] = (int16_t)g_sin(j * 35791394u);
+    if (l->wave && swing > 0)             /* (look_swing: the string's place now; the waves along it are in the sines) */
+        far = g_sin(look.ph) / 256 * l->far * swing / 4096;
+    on = far ? 1u : 2u;                   /* (at rest half as many: an eighth of a pixel off at most) */
+    for (j = 0; j <= ORBIT_PTS; j += on) {
+        uint32_t k = j == ORBIT_PTS ? 0 : j, q = k + ORBIT_PTS / 4u;
+        int32_t out = far * (sine[w] >> 5) >> 11, u, v;
+        u = sine[k] * (a + out) >> 13;    /* (1/16 px, Q2) */
+        v = -(sine[q >= ORBIT_PTS ? q - ORBIT_PTS : q] * (b + out)) >> 13;
+        x = PIC_CX * 16 + ((u * c - v * s) >> 14);
+        y = orb.cy * 16 + ((u * s + v * c) >> 14);
+        if (j)
+            g_line16(px, py, x, y, col);
+        px = x;
+        py = y;
+        w += l->wave;                     /* (only where it swings: on is 1) */
+        if (w >= ORBIT_PTS)
+            w -= ORBIT_PTS;
+    }
+}
+
+/* On HOME the planets, tails and rings often move over the same orbits for many frames.
+ * Keep just the lit pixels below the knob strip, before drawing anything that moves.
+ * Only collect them on the second identical frame so a glide never pays for a scan. */
+static void draw_orbits(int32_t in, uint16_t hear)
+{
+    static struct { uint16_t at, colour; } pixels[6144];
+    static struct orbit_key {
+        int32_t a[6], b[6];
+        uint32_t tilt;
+        uint16_t colour;
+        uint8_t first[6];
+    } last;
+    static uint32_t count;
+    uint32_t i, j;
+    int collect = 0;
+    if (app.page == PG_HOME && in == 256 && !look.now->wave) {
+        struct orbit_key key;
+        memcpy(key.a, orb.a, sizeof key.a);
+        memcpy(key.b, orb.b, sizeof key.b);
+        memcpy(key.first, orb.first, sizeof key.first);
+        key.tilt = orb.tilt;
+        key.colour = look.now == &LOOK_PLAIN ? C_ORBIT : look_dim(hear, 4);
+        if (memcmp(&key, &last, sizeof key)) {
+            last = key;
+            count = 0;
+        } else if (!count) {
+            collect = 1;
+        } else if (count <= sizeof pixels / sizeof pixels[0]) {
+            for (i = 0; i < count; i++)
+                fb[pixels[i].at] = pixels[i].colour;
+            return;
+        }
+    }
+    for (i = 0; i < 6u; i++) {
+        int32_t loud = 0, swing;
+        if (!orb.first[i])
+            continue;
+        for (j = 0; j < 6u; j++)          /* (the operators on this orbit) */
+            if (orb.a[j] == orb.a[i] && look.loud[j] > loud)
+                loud = look.loud[j];
+        swing = look.now->wave ? loud : 0;
+        draw_orbit(i, in, swing, swing > 8 ? look_dim(hear, 4 + swing / 36) : look.now == &LOOK_PLAIN ? C_ORBIT : look_dim(hear, 4));
+    }
+    if (collect) {
+        for (i = 32u * SCR_W; i < SCR_H * SCR_W; i++) {
+            if (!fb[i])
+                continue;
+            if (count == sizeof pixels / sizeof pixels[0]) {
+                count++;                  /* too many: redraw until the geometry changes */
+                break;
+            }
+            pixels[count].at = (uint16_t)i;
+            pixels[count++].colour = fb[i];
+        }
+    }
 }
 
 /* HOME and EDIT: the sound as a solar system. The operators go round the ring, each on the orbit of its frequency,
@@ -2033,7 +2316,8 @@ static void draw_sound(void)
     static uint32_t roll[6], beat[6], roll_t;   /* EDIT: how far each operator's waves have rolled (FINE), its second outline is out (DETUNE) */
     uint32_t roll_dt = hal_ms() - roll_t > 200u ? 0u : hal_ms() - roll_t;
     static int16_t snap[SCOPE_N];
-    uint8_t *p = app.base, m[6];
+    uint32_t hit = app.page == PG_HOME && app.kit ? syn.last_drum : 0;
+    uint8_t *p = hit ? drum[hit] : app.base, m[6];
     uint32_t alg = p[FP_ALG] & 31u, car = carriers(alg), fbop = routes(alg, m), i, j, w = syn.scope_w, trig = 0;
     int32_t sx[6], sy[6], rad[6], peak = 0, px = 0, py = 0, fx = 0, fy = 0, x, y;
     /* PRESETS chose this sound a moment ago: how far it has arrived, 0..256 over 0.3 s, fast first */
@@ -2042,14 +2326,18 @@ static void draw_sound(void)
     if (since > 900)
         app.pre_t0 = 0;
 
+    uint16_t hear, shape, tie;
     orbits(p, alg, in < 256);
-    for (i = 0; i < 6u; i++)
-        for (j = 0; orb.first[i] && j <= 60u; j++) {
-            orbit_at(i, j * 71582788u, in, &x, &y);
-            if (j)
-                g_line(px, py, x, y, C_ORBIT);
-            px = x;
-            py = y;
+    look_tick(app.kit ? drum[KICK] + FP_NAME : app.base + FP_NAME, hal_ms(), app.still);
+    hear = look.now->hear;
+    shape = look.now->shape;
+    tie = look.now == &LOOK_PLAIN ? C_TIE : look_dim(shape, 8);
+    draw_orbits(in, hear);
+    for (j = 0; j < STRIKES; j++)         /* a bell: every note a ring that widens and fades */
+        if (look.now->ring == 1u && look.strike[j]) {
+            int32_t age = (int32_t)(hal_ms() - look.strike[j]);
+            g_circle(PIC_CX, orb.cy, PIC_R + 4 + age / 18, look_dim(hear, 15 - age / 106));
+            g_circle(PIC_CX, orb.cy, PIC_R + 2 + age / 24, look_dim(shape, 12 - age / 120));
         }
     roll_t = hal_ms();
     for (i = 0; i < 6u; i++) {            /* the ties first: the discs drawn after cut them off */
@@ -2057,21 +2345,46 @@ static void draw_sound(void)
         if (!((car >> i) & 1u))
             lvl = clampi(lvl + app.tone / 2, 0, 99);   /* (TONE moves the modulators: shown roughly) */
         /* OP 1 top left, the others after it; HOME left alone: they go round */
-        orbit_at(i, (uint32_t)(i * 0x2AAAAAAAu - 0x15555555u) + orb.turn + (uint32_t)app.swing, in, &sx[i], &sy[i]);
+        {
+            uint32_t at = (uint32_t)(i * 0x2AAAAAAAu - 0x15555555u) + orb.turn + (uint32_t)app.swing + look.turn;
+            orbit_at(i, at, in, look_hop(hal_ms()) + look_swing(at, look.loud[i]), &sx[i], &sy[i]);
+            for (j = 1; look.now->tail && ((car >> i) & 1u) && j < 24u; j++) {   /* a tail along its orbit, as long as it is loud */
+                int32_t a = look.loud[i] * 15 / 256 - (int32_t)j * 15 / 24;
+                if (a <= 0)
+                    break;
+                orbit_at(i, at - j * look.now->tail * 1600000u, in, 0, &x, &y);
+                g_disc(x, y, 1 + a / 5, look_dim(hear, a));
+            }
+        }
         rad[i] = 2 + lvl * lvl / 99 * lvl * (orb.home ? 16 : 12) / 9801;   /* 2 .. 14 px (HOME: 18), by the cube: the top of the range is where it is heard */
         rad[i] = 2 + (rad[i] - 2) * in / 256;
     }
     for (i = 0; i < 6u; i++)
         for (j = 0; j < 6u; j++)
             if (((m[i] >> j) & 1u) && j != i && in > 150)   /* (the ties once the operators are nearly there) */
-                g_line(sx[j], sy[j], sx[i], sy[i], C_TIE);
+                g_line(sx[j], sy[j], sx[i], sy[i], tie);
     for (i = 0; i < 6u; i++)
         if ((car >> i) & 1u)
             g_line(sx[i], sy[i], PIC_CX, orb.cy, C_DARK);
+    for (i = 0; i < 6u; i++)              /* an electric piano: every note a ring round each tine */
+        for (j = 0; look.now->ring == 2u && ((car >> i) & 1u) && j < STRIKES; j++)
+            if (look.strike[j] && hal_ms() - look.strike[j] < 700u) {
+                int32_t age = (int32_t)(hal_ms() - look.strike[j]);
+                g_circle(sx[i], sy[i], rad[i] + 2 + age / 28, look_dim(hear, 15 - age / 46));
+            }
+    if (look.now->rays && look.loud[0] + look.loud[2] > 16) {   /* a trumpet: rays from the middle, long and short in turn */
+        for (j = 0; j < 24u; j++) {
+            int32_t len = look.now->rays * (look.loud[0] > look.loud[2] ? look.loud[0] : look.loud[2]) / 256, x1, y1;
+            len = len * (16 + g_sin(look.ph + hal_ms() * 8589934u + j * 0x58000000u) / 4096) / (j & 1u ? 32 : 18);
+            g_polar(PIC_CX, orb.cy, PIC_R + 6, j * 178956970u, &x, &y);
+            g_polar(PIC_CX, orb.cy, PIC_R + 7 + len, j * 178956970u, &x1, &y1);
+            g_line(x, y, x1, y1, j & 1u ? shape : hear);
+        }
+    }
     g_disc(PIC_CX, orb.cy, PIC_R + 4, C_BLACK);   /* (its waves may reach over the ties) */
     for (i = 0; i < 6u; i++) {
-        int off = (app.op_off >> i) & 1u, silent = off || !op_bytes(p, i)[FP_OL];
-        uint16_t c = silent ? C_DARK : ((car >> i) & 1u) ? C_WHITE : C_BLUE;
+        int off = !hit && ((app.op_off >> i) & 1u), silent = off || !op_bytes(p, i)[FP_OL];
+        uint16_t c = silent ? C_DARK : ((car >> i) & 1u) ? hear : shape;
         int32_t live = (syn.op_level[5u - i] >> 20) - 120;       /* the top ~45 dB of the envelope */
         int picked = app.page == PG_EDIT && i == app.op;         /* EDIT: the operator picked is larger, its line heavier */
         if (picked)
@@ -2158,7 +2471,7 @@ static void draw_sound(void)
      * the sound does, in orange, RELEASE's colour, and calm down into a circle. */
     {
         static int32_t ceiling = 3000;
-        uint16_t c = !syn.any_held && peak > 900 ? KNOB_COL[3] : KNOB_COL[2];
+        uint16_t c = !syn.any_held && peak > 900 ? (look.now == &LOOK_PLAIN || hot(3) ? KNOB_COL[3] : shape) : look.now == &LOOK_PLAIN || hot(2) ? KNOB_COL[2] : hear;
         ceiling -= ceiling / 256;
         if (peak > ceiling)
             ceiling = peak;
@@ -2187,8 +2500,8 @@ static void draw_sound(void)
     }
     if (since < 800) {                    /* the place's number in the ring while the sound arrives, then fading */
         char nb[8];
-        g_int(nb, (int32_t)app.voice + 1);
-        g_text_mid(PIC_CX + 1, orb.cy, app.voice < 99u ? &font_m : &font_s, nb, since < 550 ? C_WHITE : since < 680 ? C_GREY : C_DARK);   /* (the ring is 2 px thick, to the right) */
+        g_int(nb, voice_number());
+        g_text_mid(PIC_CX + 1, orb.cy, voice_number() < 100 ? &font_m : &font_s, nb, since < 550 ? C_WHITE : since < 680 ? C_GREY : C_DARK);   /* (the ring is 2 px thick, to the right) */
     }
     if (app.page == PG_EDIT)
         draw_op_title();
@@ -2891,7 +3204,12 @@ static void app_draw(void)
     if (app.page == PG_SEQ && play.playing)
         g_text((int32_t)i, Y_FOOT, &font_s, "PLAY", C_WHITE);
 right:
-    g_int(b, (int32_t)app.voice + 1);     /* "12 syn pad 3": the number grey, the name white */
+    if (app.voice < INSTR_N && app.page == PG_HOME && i == 8u)   /* the instrument's versions (ALGORITHM): a dot each, the one it is in full */
+        for (i = 0; i < INSTR_VER; i++) {
+            uint32_t on = i == app.voice % INSTR_VER;
+            g_disc(12 + (int32_t)i * 10, Y_FOOT + 4, on ? 3 : 1, on ? look_of(app.base + FP_NAME)->hear : C_GREY);
+        }
+    g_int(b, voice_number());             /* "3 church": the number grey, the name in its colour */
     s = b + strlen(b);
     *s++ = 0;
     for (i = 0; i < 10u; i++)
@@ -2899,8 +3217,13 @@ right:
     for (i = 10; i && s[i - 1] == ' '; i--)
         ;
     s[i] = 0;
-    g_text_r(208, Y_FOOT, &font_s, s, C_WHITE);
-    g_text_r(208 - g_text_w(&font_s, s) - 7, Y_FOOT, &font_s, b, C_GREY);
+    {                                     /* (just picked: larger for a moment) */
+        const font_t *f = app.page == PG_HOME && app.ver_t0 && (int32_t)(hal_ms() - app.ver_t0) < 1200 && !app.still ? &font_m : &font_s;
+        if (f == &font_s)
+            app.ver_t0 = 0;
+        g_text_r(208, f == &font_s ? Y_FOOT : Y_FOOT - 3, f, s, look_of(app.base + FP_NAME)->hear);
+        g_text_r(208 - g_text_w(f, s) - 7, Y_FOOT, &font_s, b, C_GREY);
+    }
     draw_battery();
     hal_present(fb);
 }
@@ -2930,7 +3253,7 @@ static uint32_t app_unsaved(void)
 {
     static uint32_t at, is;
     const sound_t *sd = &store.sound[app.voice % NSLOTS];
-    uint32_t now = hal_ms(), f, on = 0;
+    uint32_t now = hal_ms(), f, on = app.kit;
     if (at && now - at < 200u)
         return is;
     at = now | 1u;
@@ -2938,7 +3261,7 @@ static uint32_t app_unsaved(void)
         on |= (uint32_t)(fx.on[f] & 1u) << f;
     is = sd->used == 1u && (memcmp(sd->patch, app.base, FP_SIZE) || sd->tone != app.tone || sd->attack != app.attack ||
                            sd->release != app.release || sd->fx_on != on || memcmp(sd->fx_p, fx.p, sizeof fx.p));
-    is |= loop.pending && (loop.failed || now - loop.first > 2u * LOOP_LONGEST);   /* (no room for it, or it does not go in) */
+    is |= loop.pending && (loop.failed || now - loop.first > 2u * LOOP_LONGEST);   /* (no room for it, it does not go in, or a recording over USB holds it back) */
     return is;
 }
 
@@ -3014,7 +3337,7 @@ static void app_leds(void)
     /* the keys: lit, the picked track's notes (the arpeggiator's); at the mid level, the other tracks' */
     for (t = 0; t < (play.mode == PM_SEQ ? SEQ_TRACKS : 1u); t++)
         for (i = 0; i < play.nsound[t] && i < 4u; i++) {
-            uint32_t bit = key_light((int32_t)play.sounding[t][i] - play.shift);
+            uint32_t bit = key_light((int32_t)play.sounding[t][i] - (part_kit(play.spart[t]) ? 0 : play.shift));
             if (play.mode != PM_SEQ || t == play.pattern % SEQ_TRACKS)
                 k |= bit;
             else

@@ -12,7 +12,7 @@
 
 typedef struct {
     fm6_note_t n;
-    uint8_t note, held;
+    uint8_t note, held, drum_id, drum_pitch;
     uint8_t part;                         /* whose patch it sounds with: 0 the keys', 1.. a track's */
     uint32_t born;
     uint8_t vel;                          /* how hard it was struck (for MIDI out, when a held note moves) */
@@ -41,6 +41,7 @@ static struct {
     uint8_t mono_vel[8];                  /* ... and how hard each was struck */
     uint8_t mono[8], mono_n;              /* GLIDE on: one note at a time; the keys held, the newest last */
     /* for the screen */
+    volatile uint8_t last_drum;          /* latest foreground hit, including MIDI and sequencer */
     int16_t scope[SCOPE_N];
     uint32_t scope_w;
     int32_t op_level[6];                  /* the loudest sounding envelope per operator (the sixth first), Q24 log2 */
@@ -152,6 +153,14 @@ static void syn_tidy(uint8_t *d)
             d[11 + i] = ' ';
 }
 
+#include "kit.c"
+
+static const uint8_t *part_patch(uint32_t part)
+{
+    return part ? syn.track[part - 1u].patch : syn.patch;
+}
+static int part_kit(uint32_t part) { return part_patch(part)[FP_ALG] & KIT_FLAG; }
+
 /* the main loop: this patch sounds from the next block on (notes already sounding follow it) */
 static void syn_set_patch(const uint8_t *p, int32_t tone)
 {
@@ -187,6 +196,7 @@ static void syn_set_track(uint32_t part, const uint8_t *p, int32_t tone)
 static void syn_cut(void)
 {
     uint32_t s = hal_lock();
+    syn.last_drum = 0;
     if (!syn.cut) {
         memcpy(syn.next, syn.patch, FP_SIZE);
         syn.next_tone = syn.tone;
@@ -201,7 +211,7 @@ static void syn_move(uint32_t from, uint32_t to)
 {
     uint32_t s = hal_lock(), i;
     for (i = 0; i < SYN_VOICES; i++)
-        if (syn.v[i].n.live && syn.v[i].held && syn.v[i].note == from) {
+        if (syn.v[i].n.live && syn.v[i].held && syn.v[i].note == from && !syn.v[i].drum_pitch) {
             syn.v[i].pitch += ((int32_t)to - (int32_t)from) * 16 * 256;
             syn.v[i].note = (uint8_t)to;
             hal_midi_out(0x80u, from & 127u, 0);   /* (outside, the old note ends and the new one starts) */
@@ -270,10 +280,12 @@ static int syn_mono(uint32_t note, uint32_t vel)
  * time are the keys' (part 0) */
 static void syn_play_part(uint32_t part, uint32_t note, uint32_t vel)
 {
-    const uint8_t *p = part ? syn.track[part - 1u].patch : syn.patch;
+    const uint8_t *p = part_patch(part);
+    uint32_t kit = p[FP_ALG] & KIT_FLAG, pad = note % 12u;
+    uint32_t id = kit ? pads[pad].sound : 0, pitch = kit ? pads[pad].pitch : note;
     syn_voice_t *v = 0;
     uint32_t i, was_live;
-    if (!part && syn_mono(note, vel))
+    if (!kit && !part && syn_mono(note, vel))
         return;
     if (!vel) {
         for (i = 0; i < SYN_VOICES; i++)
@@ -282,12 +294,31 @@ static void syn_play_part(uint32_t part, uint32_t note, uint32_t vel)
                 syn.v[i].held = 0;
                 for (k = 0; k < 6u; k++)
                     syn.v[i].rel_from[k] = syn.v[i].n.env[k].level;
-                fm6_note_key(&syn.v[i].n, p, 0);
+                fm6_note_key(&syn.v[i].n, syn.v[i].drum_id ? drum[syn.v[i].drum_id] : p, 0);
             }
         return;
     }
+    if (id) {
+        id = kit_drum(p, id);
+        p = drum[id];
+    }
+    if (!part)
+        syn.last_drum = (uint8_t)id;
+    if (kit && pads[pad].sound == HAT) {                     /* closing the pedal stops open hats on this track */
+        for (i = 0; i < SYN_VOICES; i++) {
+            syn_voice_t *h = &syn.v[i];
+            if (h->n.live && h->part == part && h->drum_id % KIT_N == OPEN_HAT) {
+                h->held = 0;
+                h->drum_id = (uint8_t)id;
+                fm6_note_key(&h->n, p, 0);
+                /* A tapped hat may already be in its long release. */
+                for (uint32_t k = 0; k < 6u; k++)
+                    fm6_env_advance(&h->n.env[k], p + k * FP_OP, 3u);
+            }
+        }
+    }
     for (i = 0; i < SYN_VOICES && !v; i++)   /* GLIDE on: the keys' one voice, whatever it plays */
-        if (!part && syn.glide && syn.v[i].n.live && !syn.v[i].part)
+        if (!kit && !part && syn.glide && syn.v[i].n.live && !syn.v[i].part)
             v = &syn.v[i];
     for (i = 0; i < SYN_VOICES && !v; i++)   /* the same note of the same part again, else a free voice, else the oldest */
         if (syn.v[i].n.live && syn.v[i].note == note && syn.v[i].part == part)
@@ -304,11 +335,13 @@ static void syn_play_part(uint32_t part, uint32_t note, uint32_t vel)
                 v = &syn.v[i];
     }
     was_live = v->n.live && v->part == part;   /* (a voice taken from another part starts afresh) */
-    fm6_note_init(&v->n, p, (int32_t)note + p[FP_TRNSP] - 24, (int32_t)vel, !was_live);
+    v->drum_id = (uint8_t)id;
+    v->drum_pitch = kit ? (uint8_t)pitch : 0;
+    fm6_note_init(&v->n, p, (int32_t)pitch + p[FP_TRNSP] - 24, (int32_t)vel, !was_live);
     fm6_lfo_key(part ? &syn.track[part - 1u].lfo : &syn.lfo);
     v->note = (uint8_t)note;
     v->part = (uint8_t)part;
-    if (part || !syn.glide)
+    if (kit || part || !syn.glide)
         v->pitch = (int32_t)note * 16 * 256;
     else if (!was_live)                   /* GLIDE: from where the pitch is, or was last */
         v->pitch = syn.last_pitch ? syn.last_pitch : (int32_t)note * 16 * 256;
@@ -343,6 +376,8 @@ static void syn_follow(void)
         held |= syn.v[i].n.live && syn.v[i].held;
     }
     syn.any_held = held;
+    if (v && v->drum_id)
+        p = drum[v->drum_id];
     for (k = 0; k < 6u; k++) {
         const uint8_t *op = p + k * FP_OP;
         const fm6_env_t *e;
@@ -431,16 +466,18 @@ static struct {
 static void syn_part(uint32_t part, fx_sum_t *sum)
 {
     static const int32_t DT[6] = {0, 0, 0, 0, 0, 0};
-    const uint8_t *p = part ? syn.track[part - 1u].patch : syn.patch;   /* (its patch) */
+    const uint8_t *base = part_patch(part);
     int32_t tone = part ? syn.track[part - 1u].tone : syn.tone;
     int32_t bus[FM6_N], *mx = blk.mix + part * FM6_N;
-    uint32_t alg = p[FP_ALG] & 31u, i, k;
+    uint32_t i, k;
     memset(mx, 0, FM6_N * sizeof *mx);
     for (i = 0; i < SYN_VOICES; i++) {
         syn_voice_t *v = &syn.v[i];
         int32_t lf;
         if (!v->n.live || v->part != part)
             continue;
+        const uint8_t *p = v->drum_id ? drum[v->drum_id] : base;
+        uint32_t alg = p[FP_ALG] & 31u;
         if (v->pitch != (int32_t)v->note * 16 * 256) {   /* GLIDE: an octave in 5 ms .. 2 s */
             int32_t want = (int32_t)v->note * 16 * 256, ms = 5 + syn.glide * syn.glide / 5;
             int32_t step = 192 * 256 * 1000 / (ms * (AUDIO_FS / AUDIO_BLOCK));
@@ -448,7 +485,7 @@ static void syn_part(uint32_t part, fx_sum_t *sum)
             v->pitch = !syn.glide || v->part ? want : v->pitch < want ? (v->pitch + step > want ? want : v->pitch + step)
                                                            : (v->pitch - step < want ? want : v->pitch - step);
         }
-        lf = fm6_note_logfreq((v->pitch >> 8) + (p[FP_TRNSP] - 24) * 16,
+        lf = fm6_note_logfreq((v->drum_pitch ? v->drum_pitch * 16 : v->pitch >> 8) + (p[FP_TRNSP] - 24) * 16,
                               ((v->pitch & 255) >> 4) + syn.tune * 2366 / 1000);   /* (a cent: 2.366 / 4096) */
         if (fm6_note_compute(&v->n, p, bus, blk.lv[part], blk.ld[part], lf, alg, p[FP_FB] & 7, DT, tone << 16)) {
             /* another sound for the keys (syn_cut): their notes out over this block; 256 at the start, down by one a sample */
@@ -460,9 +497,10 @@ static void syn_part(uint32_t part, fx_sum_t *sum)
                 mx[k] += fade ? (x >> 8) * (g - (int32_t)(k * 32u / FM6_N)) : x;
             }
         }
-        for (k = 0; k < 6u && !part; k++)                /* (for the screen: the keys' sound) */
-            if (v->n.op[k].level_in > blk.peak[k])
-                blk.peak[k] = v->n.op[k].level_in;
+        if (!part && v->drum_id == syn.last_drum)   /* only light operators of the displayed drum */
+            for (k = 0; k < 6u; k++)
+                if (v->n.op[k].level_in > blk.peak[k])
+                    blk.peak[k] = v->n.op[k].level_in;
         if (fm6_note_done(&v->n, p, alg))
             v->n.live = 0;
     }

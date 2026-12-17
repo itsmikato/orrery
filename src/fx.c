@@ -69,11 +69,15 @@ static void fx_init(void)
     }
 }
 
+/* what goes round again, g of x: rounded towards nothing. (Rounded down, as mq15c does, what is left of a tail comes
+ * to rest a little below 0 and never goes away.) */
+static int32_t fx_again(int32_t x, int32_t g) { return mq15c(x, g) + (x < 0); }
+
 static int32_t fx_comb(uint32_t side, uint32_t k, int16_t *buf, int32_t in, int32_t fb, int32_t damp)
 {
     int32_t y = buf[fx.rv_at[side][k]];
-    fx.rv_lp[side][k] = y + mq15c(fx.rv_lp[side][k] - y, damp);
-    buf[fx.rv_at[side][k]] = (int16_t)sat16(in + mq15c(fx.rv_lp[side][k], fb));
+    fx.rv_lp[side][k] = y + fx_again(fx.rv_lp[side][k] - y, damp);
+    buf[fx.rv_at[side][k]] = (int16_t)sat16(in + fx_again(fx.rv_lp[side][k], fb));
     if (++fx.rv_at[side][k] >= RV_LEN[side][k])
         fx.rv_at[side][k] = 0;
     return y;
@@ -81,7 +85,7 @@ static int32_t fx_comb(uint32_t side, uint32_t k, int16_t *buf, int32_t in, int3
 static int32_t fx_allpass(uint32_t side, uint32_t k, int16_t *buf, int32_t in)
 {
     int32_t b = buf[fx.rv_at[side][k]], y = b - in;
-    buf[fx.rv_at[side][k]] = (int16_t)sat16(in + (b >> 1));
+    buf[fx.rv_at[side][k]] = (int16_t)sat16(in + b / 2);
     if (++fx.rv_at[side][k] >= RV_LEN[side][k])
         fx.rv_at[side][k] = 0;
     return y;
@@ -203,7 +207,7 @@ static void fx_shared(const fx_sum_t *s, int32_t *l, int32_t *r, uint32_t n)
             int32_t rd;
             p = fx.p[FX_DELAY];
             rd = fx.dl_buf[(fx.dl_w - (1300u + p[0] * 314u)) & (DL_LEN - 1u)];
-            fx.dl_buf[fx.dl_w++ & (DL_LEN - 1u)] = (int16_t)sat16(((to_dl + (fx.on[FX_DELAY] ? wet_ch / 100 * p[2] : 0)) >> 8) + mq15c(rd, p[1] * 295));
+            fx.dl_buf[fx.dl_w++ & (DL_LEN - 1u)] = (int16_t)sat16(((to_dl + (fx.on[FX_DELAY] ? wet_ch / 100 * p[2] : 0)) >> 8) + fx_again(rd, p[1] * 295));
             wet_dl = rd << 8;
             xl += wet_dl;
             xr += wet_dl;

@@ -95,7 +95,11 @@ static void hal_midi_out(uint32_t status, uint32_t d1, uint32_t d2)
     web_midi_n++;
     web_midi_last = status << 16 | d1 << 8 | d2;
 }
-static uint32_t hal_load(void) { return 0; }
+static uint32_t web_load;                 /* (for the tests) */
+static uint32_t hal_load(void) { return web_load; }
+static uint32_t web_recorded;             /* (for the tests: as if a computer recorded over USB) */
+static int hal_recorded(void) { return web_recorded != 0u; }
+static void hal_record_stat(uint32_t v[9]) { memset(v, 0, 9u * sizeof v[0]); }
 static void hal_present(const uint16_t *f)
 {
     uint32_t i;
@@ -191,6 +195,10 @@ EXPORT uint32_t web_test_midi_count(void) { return web_midi_n; }
 EXPORT uint32_t web_test_midi_last(void) { return web_midi_last; }
 /* for the tests: the battery as the device would report it */
 EXPORT void web_test_battery(uint32_t level, uint32_t usb) { web_in.battery = level > 3u ? 3u : level; web_in.usb_power = usb != 0u; }
+/* for the tests: a computer records over USB */
+EXPORT void web_test_recorded(uint32_t on) { web_recorded = on; }
+/* for the tests: how busy the sound is, in percent */
+EXPORT void web_test_load(uint32_t pct) { web_load = pct; }
 /* for the tests: what moves by itself on the screen stands still, so that two screens can be compared */
 EXPORT void web_test_still(uint32_t on) { app.still = (uint8_t)on; }
 /* for the tests: the player (mode, playing, the step, the arpeggiator's keys, recording, the cursor) */

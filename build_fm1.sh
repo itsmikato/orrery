@@ -25,7 +25,9 @@ OUT=build/fm1
 mkdir -p build/gen "$OUT"
 "$PY" third_party/felucca/tools/gen_tables.py build/gen/tables.h >/dev/null
 "$PY" tools/gen_voices.py third_party/mvave/fm_factory.inc build/gen/voices.h >/dev/null
+"$PY" tools/instruments.py build/gen/instruments.h
 "$PY" tools/gen_font.py assets/SpaceMono-Regular.ttf build/gen/fonts.h s:12:400 m:17:400 l:30:400 >/dev/null
+"$PY" tools/gen_usb_fir.py build/gen/usb_fir.h
 if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
     tc() { tool="$1"; shift; "$TC/$tool" "$@"; }
     W="$HERE"; B="$BSP"

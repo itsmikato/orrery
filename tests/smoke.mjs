@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // A smoke test of the browser build:  node tests/smoke.mjs  (after ./build_web.sh)
-// Boots the firmware, checks silence, holds a chord on every 16th factory voice and checks that sound
+// Boots the firmware, checks silence, holds a chord on every one of the instruments' sounds and checks that sound
 // comes out below full scale, then that the screen was drawn.
 import fs from "node:fs";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 const { instance } = await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {});
 const ex = instance.exports;
 ex._initialize?.();
@@ -56,7 +57,7 @@ assert.equal(peak(50), 0, "silent before any key");
   }
 }
 let worst = 0;
-for (let v = 0; v < 128; v += 16) {
+for (let v = 0; v < 105; v++) {
   ex.web_keys(0b10010001);                       // three keys
   const loud = peak(200);                        // ~0.6 s held
   ex.web_keys(0);
@@ -64,8 +65,11 @@ for (let v = 0; v < 128; v += 16) {
   console.log(`voice ${String(v + 1).padStart(3)}: peak ${loud.toFixed(3)}`);
   assert.ok(loud > 0.01, `voice ${v + 1} makes sound`);
   worst = Math.max(worst, loud);
-  for (let k = 0; k < 16; k++) { ex.web_enc(2, 1); peak(8); }   // PRESETS: a voice a tick
+  ex.web_enc(1, 1); peak(8);                     // ALGORITHM: the instrument's next version, five and round again
+  assert.equal(ex.web_test_slot() & 255, v % 5 === 4 ? v - 4 : v + 1, "ALGORITHM on HOME goes through the instrument's versions");
+  if (v % 5 === 4) { ex.web_enc(2, 1); peak(8); assert.equal(ex.web_test_slot() & 255, (v + 1) % 105, "PRESETS: next instrument, then the FM kit"); }
 }
+assert.equal(ex.web_test_slot() & 255, 0, "after the kit, back to instrument one");
 assert.ok(worst < 0.98, "no clipping on three notes");
 assert.ok(ex.web_screen_draws() > 10, "the screen is drawn");
 const fb = new Uint16Array(ex.memory.buffer, ex.web_screen(), 240 * 240);
@@ -73,9 +77,18 @@ assert.ok(fb.some((p) => p !== 0), "the frame is not black");
 // ALGORITHM and KNOB 1 change the picture
 const shot = () => { peak(30); return crypto.createHash("sha1").update(new Uint8Array(ex.memory.buffer, ex.web_screen(), 240 * 240 * 2)).digest("hex"); };
 const before = shot();
-ex.web_enc(1, 1); shot(); ex.web_enc(1, 1);     // (two steps: PIANO 1's algorithm 5 and the next are wired alike)
+{ // PRESETS comes back to the version an instrument was left in
+  ex.web_enc(1, 1); peak(8); ex.web_enc(1, 1); peak(8); ex.web_enc(2, 1); peak(8);
+  assert.equal(ex.web_test_slot() & 255, 5, "the next instrument's first");
+  ex.web_enc(2, -1); peak(8); assert.equal(ex.web_test_slot() & 255, 2, "and back: the third version, as it was left");
+  ex.web_enc(1, -1); peak(8); ex.web_enc(1, -1); peak(8); assert.equal(ex.web_test_slot() & 255, 0, "ALGORITHM back to the first");
+}
+ex.web_buttons(1 << 4); peak(10); ex.web_buttons(0); peak(600);   // EDIT: there ALGORITHM wires the operators another way
+const edit0 = shot(); assert.notEqual(edit0, before, "EDIT");
+ex.web_enc(1, 1); shot(); ex.web_enc(1, 1);     // (two steps: the first one's algorithm 5 and the next are wired alike)
+assert.equal(ex.web_test_slot() & 255, 0, "the sound is still the same one");
 const alg = shot();
-assert.notEqual(alg, before, "ALGORITHM redraws the operators");
+assert.notEqual(alg, edit0, "ALGORITHM redraws the operators");
 ex.web_enc(3, 5);
 assert.notEqual(shot(), alg, "KNOB 1 changes TONE");
 // twelve notes at once: all of them sound, and the output bends over instead of breaking up
@@ -95,6 +108,7 @@ assert.notEqual(shot(), alg, "KNOB 1 changes TONE");
   peak(400); assert.equal(shot(), start, "32 steps down: round to where it was");
   for (let k = 0; k < 32; k++) { ex.web_enc(1, 1); peak(8); }
   peak(400); assert.equal(shot(), start, "32 steps up: round again");
+  ex.web_buttons(1 << 6); peak(10); ex.web_buttons(0); peak(30);
 }
 // pages: EDIT and ENV open on their buttons and show something else
 const B = { ENV: 2, EDIT: 4, HOME: 6 }, EN = { SELECT: 0, K1: 3, K3: 5 };
@@ -127,6 +141,7 @@ assert.ok(muted < 0.01, `every operator's LEVEL at 0: next to silence (${muted.t
 // zero crossings of one held note over a second, on a fresh sound.
 B.LFO = 3; B.GLO = 5; EN.K4 = 6; EN.PRESET = 2;
 ex.web_enc(EN.PRESET, 1); shot();                 // a fresh sound: every operator back at its level
+hold(0, 900); tap(B.HOME);                        // (FX held: without its effects)
 const lfo = tap(B.LFO);
 ex.web_enc(EN.K3, 40);
 assert.notEqual(shot(), lfo, "LFO: KNOB 3 shows the pitch depth");
@@ -291,7 +306,8 @@ assert.equal(st().mode, 0, "SEQ held: off");
 
 // FX: each effect alone, switched on with SEL, changes the sound and stays in range; DELAY and REVERB ring on
 B.FX = 0;
-ex.web_enc(EN.PRESET, 1); shot();                 // a fresh, full sound
+ex.web_enc(EN.PRESET, 1); shot();                 // a fresh, full sound, its own effects off
+hold(B.FX, 900); peak(1500);
 const energy = (blocks) => { let e = 0, p = 0; for (let b = 0; b < blocks; b++) { ex.web_render(128); for (const x of new Float32Array(ex.memory.buffer, ex.web_out_l(), 128)) { e += x * x; p = Math.max(p, Math.abs(x)); } } return { e, p }; };
 const hit = () => { ex.web_keys(0b10010001); const held = energy(120); ex.web_keys(0); peak(100); const tail = energy(150); peak(1500); return { held, tail }; };
 tap(B.FX);
@@ -324,8 +340,8 @@ assert.equal(ex.web_lit_buttons() >> B.FX & 1, 0, "and FX dark again");
 
 // OCT+ and OCT-: an octave up and down for the keys pressed after it, shown; both: the middle again
 B.OCTDN = 12; B.OCTUP = 13;
-for (let k = 0; k < 32; k++) { ex.web_enc(1, 1); peak(8); }   // the plain sine again: algorithm 32, operator 1 alone
-tap(B.EDIT);
+tap(B.LFO); ex.web_enc(EN.K3, -99); shot();        // no vibrato while measuring octaves
+tap(B.EDIT);                                      // the plain sine again: operator 1 alone
 for (let k = 0; k < 6; k++) { ex.web_enc(EN.SELECT, -1); peak(8); }
 ex.web_enc(EN.K1, -40); shot(); ex.web_enc(EN.K1, 1); ex.web_enc(EN.K2, -99); ex.web_enc(EN.K3, 99); ex.web_enc(EN.K4, -20); shot();
 ex.web_enc(EN.K4, 7); shot();
@@ -400,7 +416,7 @@ assert.ok(Math.abs(o1 / o0 - 2) < 0.03 && Math.abs(o0 / om - 2) < 0.03 && Math.a
   assert.ok(lowOpen < open * 1.3, "and wide open it is no louder than without (it used to ring out of control up there)");
   // CHORUS: the copy drifting against the note makes the level waver
   ex.web_enc(EN.SELECT, 1); peak(8); ex.web_enc(EN.SELECT, 1); peak(8);
-  ex.web_enc(EN.K1, 40); ex.web_enc(EN.K2, 50); ex.web_enc(EN.K3, 50); shot();   // RATE 70, DEPTH 100, MIX 100
+  ex.web_enc(EN.K1, -100); ex.web_enc(EN.K1, 70); ex.web_enc(EN.K2, 100); ex.web_enc(EN.K3, 100); shot();   // RATE 70, DEPTH 100, MIX 100
   tap(B.SEL);
   const wavering = levels(12);
   tap(B.SEL); ex.web_enc(EN.K1, -40); ex.web_enc(EN.K2, -50); ex.web_enc(EN.K3, -50); shot(); tap(B.HOME);
@@ -447,7 +463,8 @@ ex.web_enc(EN.PRESET, 1); shot(); ex.web_enc(EN.PRESET, -1); shot();
   assert.ok(held > 0.02, "a chord held sounds");
   ex.web_enc(EN.PRESET, 1); const during = peak(12);
   assert.ok(during <= held * 1.2, `choosing another sound: nothing louder than the chord (${during.toFixed(3)} / ${held.toFixed(3)})`);
-  const after = peak(300);
+  peak(20); assert.equal(ex.web_test_part_live(0), 0, "the old notes are out");
+  peak(1800); const after = peak(300);           // (what rings on is the effects' tail)
   assert.ok(after < 0.002, `and the old notes are out, the keys still down (${after.toFixed(4)})`);
   ex.web_keys(0); peak(20); ex.web_keys(0b10010001);
   assert.ok(peak(200) > 0.02, "pressed again: the new sound");
@@ -469,8 +486,7 @@ ex.web_enc(EN.PRESET, 1); shot(); ex.web_enc(EN.PRESET, -1); shot();
   ex.web_test_battery(3, 0); assert.equal(calm(), full, "full again: as at the start");
 }
 
-// SAVE: 256 places, each a sound to change and keep. SAVE held saves the sound into the place it is in:
-// nothing is asked, no other place is made
+// SAVE: a built-in instrument keeps its original; the first save makes a user copy, then later saves replace that copy.
 B.SAVE = 7;
 {
   const slot = () => ex.web_test_slot() & 255, mine = () => ex.web_test_slot() >> 17;
@@ -491,19 +507,25 @@ B.SAVE = 7;
   assert.equal(ex.web_flash_writes_count(), 0, "a short press of SAVE stores nothing");
   down(900);
   assert.equal(ex.web_flash_writes_count(), 3, "SAVE held: stored (a new instrument's first save is all of it, then the pieces)");
-  assert.ok(slot() === home && mine() === 0, "into the place it is in: no other place is made");
-  assert.equal(ex.web_test_tone(home), 20, "the edit is in that place");
-  assert.equal(name(home), called, "under its name");
+  const savedHome = slot();
+  assert.ok(savedHome >= 128 && mine() === 1, "the first save makes one user copy");
+  assert.equal(ex.web_test_tone(home), 0, "the built-in place keeps its original settings");
+  assert.equal(ex.web_test_tone(savedHome), 20, "the edit is in the new copy");
+  assert.equal(name(savedHome), called, "the copy keeps the instrument's name");
   up();
   assert.equal(ex.web_flash_writes_count(), 3, "letting go stores nothing more");
   peak(400);                                        // ("SAVED" off the screen again)
   const saved = calm();
-  ex.web_enc(EN.PRESET, 1); peak(12); ex.web_enc(EN.PRESET, -1); peak(12);
-  assert.equal(slot(), home, "another sound and back");
-  assert.equal(calm(), saved, "as saved");
+  assert.equal(slot(), savedHome, "the first save leaves the new copy selected");
+  ex.web_enc(EN.PRESET, 1); peak(12);
+  assert.ok(slot() < 5, "PRESETS wraps from the only copy to instrument 1");
+  ex.web_enc(EN.PRESET, -1); peak(12);
+  assert.equal(slot(), savedHome, "one click back selects the saved copy");
+  assert.equal(calm(), saved, "the copy reloads with its edits");
   ex.web_enc(EN.K1, -30); peak(12);                 // and again, over it
   down(900); up();
-  assert.equal(ex.web_test_tone(home), -10, "saved again: the place holds the new edit");
+  assert.equal(ex.web_test_tone(savedHome), -10, "saved again: the user copy holds the new edit");
+  assert.equal(ex.web_test_tone(home), 0, "saving again still leaves the built-in original alone");
   assert.equal(ex.web_flash_writes_count(), 6, "the pieces only, now that the store is in the flash");
   peak(400);
   const left = calm();
@@ -516,7 +538,7 @@ B.SAVE = 7;
   new Uint8Array(two.memory.buffer, two.web_nor(), two.web_nor_size()).set(flash);
   two.web_boot(); two.web_test_still(1);
   for (let k = 0; k < 900; k++) two.web_render(128);   // (past the start-up screen)
-  assert.equal(two.web_test_slot() & 255, home, "after a restart: where it was left");
+  assert.equal(two.web_test_slot() & 255, savedHome, "after a restart: the saved copy is selected");
   assert.equal(pic(two), left, "and as it was left");
   // SAVE held while switching on: the factory's sounds again, yours gone, and that is stored
   const four = await fresh();
@@ -540,8 +562,8 @@ B.SAVE = 7;
   assert.equal(six.web_test_slot() >> 17, 2, "the store before: its two saved sounds are yours now");
   assert.equal(six.web_test_slot() & 255, 129, "and it starts on the one it was left on (now 130)");
   assert.equal(six.web_test_tone(128), 20, "129: the first, with its edit");
-  assert.equal(six.web_test_tone(2), 0, "3 is the factory's again");
-  assert.equal(six.web_flash_writes_count(), 1, "carried over once, and stored");
+  assert.equal(six.web_test_tone(2), 0, "3 is an instrument's");
+  assert.equal(six.web_flash_writes_count(), 2, "carried over and stored, then the instruments put in the bank's places, and stored");
   const seven = await fresh();
   new Uint8Array(seven.memory.buffer, seven.web_nor(), seven.web_nor_size()).set(new Uint8Array(six.memory.buffer, six.web_nor(), six.web_nor_size()));
   seven.web_boot(); seven.web_test_still(1);
@@ -618,7 +640,7 @@ B.SAVE = 7;
   assert.equal(slot(), 130, "the wild one is there too (131)");
   e.web_keys(0b10010001); run(700); e.web_keys(0); run(700);   // and playing it harms nothing
   e.web_enc(2, 1); run(12);
-  assert.equal(slot(), 0, "after it: round to 1");
+  assert.equal(slot(), 0, "after it: round to the first");
   begin(); wait(b, 129); sx([...HEAD, 3, 1]);
   assert.ok(mine() === 3 && slot() === 129, "a voice for a place by its number: there (130), in place of what was");
   { // a voice with the sound's own settings: TONE, the effects that are on, their values (out of range: brought in)
@@ -631,7 +653,7 @@ B.SAVE = 7;
     const kept = x.slice(); kept[4 + 1 * 3] = 2; kept[4 + 5 * 3] = 2;   // (FILTER's and REVERB's types: 0..2)
     assert.deepEqual(answer(), [...HEAD, 0x7E, 1, 3, 1, ...a, cs(a), ...kept, cs(kept)], "read back: the voice and its settings");
     sx([...HEAD, 8, 1, 100]); assert.deepEqual(answer(), [...HEAD, 0x7E, 1, 100, 0], "an empty place: said so");
-    for (let k = 0; k < 128; k++) {           // the factory's sounds too, every one (the bank has values above 99 in places): read, sent to another place, read again: the same to the byte
+    for (let k = 0; k < 105; k++) { // the instruments' sounds too, every one: read, sent to another place, read again: the same to the byte
       sx([...HEAD, 8, 0, k]); const got = answer();
       assert.ok(got.length === 160 && got[7] === 1, "a factory place read");
       { // and every value is in a DX7 voice's range, whatever the bank the factory's sounds come from holds
@@ -682,18 +704,19 @@ B.SAVE = 7;
     assert.deepEqual(ask2([...HEAD, 9, 3]).slice(6, 6 + 97), [...pat.slice(0, 96), 8], "after a restart: the pattern (8 steps now: the settings made the rate 1/8, in a one-bar loop)");
     assert.deepEqual(ask2([...HEAD, 9, 0x7F]).slice(6, 17), set, "and the settings");
   }
-  { // SAVE with every place of yours taken, as with any: the sound goes into the place it is in, no other is touched
+  { // SAVE with every place of yours taken: a built-in instrument stays unchanged when no copy can be made
     const nm = i => String.fromCharCode(...Array.from({ length: 10 }, (_, k) => e.web_test_name(i, k))).trimEnd();
-    while (slot() !== 5) { e.web_enc(2, slot() > 5 && slot() < 128 ? -1 : 1); run(12); }
-    const writes = e.web_flash_writes_count(), five = nm(5), six = nm(6), had = mine();
+    e.web_midi(0xB0, 0, 0); e.web_midi(0xC0, 5, 0); run(12);
+    const writes = e.web_flash_writes_count(), five = nm(5), six = nm(6), tone = e.web_test_tone(5), had = mine();
     e.web_enc(3, 9); run(12);
     e.web_buttons(1 << 7); run(320); e.web_buttons(0); run(12);
-    assert.ok(e.web_flash_writes_count() > writes && slot() === 5, "SAVE held: saved, and still on place 6");
-    assert.equal(e.web_test_tone(5), 9, "the edit is in place 6");
-    assert.ok(nm(5) === five && nm(6) === six && mine() === had, "under its name; the place after it and yours are as they were");
+    assert.ok(e.web_flash_writes_count() === writes && slot() === 5, "SAVE held: no space, still on place 6");
+    assert.equal(e.web_test_tone(5), tone, "the built-in stays as it came");
+    assert.ok(nm(5) === five && nm(6) === six && mine() === had, "nothing was changed");
   }
 }
 
+hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound without its effects: silence is silence)
 // MIDI out: a key sends its note on and off; a note that comes in over MIDI is not sent out again
 {
   const n0 = ex.web_test_midi_count();
@@ -840,6 +863,7 @@ B.SAVE = 7;
 {
   const SAVE = 7, OCTDN = 12, OCTUP = 13;
   const mid = () => ex.web_lit_level(0) | 0, glow = () => ex.web_lit_level(2) | ex.web_lit_level(0), breath = () => ex.web_lit_level(4);
+  { const at = ex.web_test_slot() & 255; ex.web_midi(0xC0, 49, 0); peak(90); ex.web_midi(0xC0, at, 0); peak(90); }   // (the sound as its place has it, effects and all)
   tap(B.SEQ); peak(60);
   peak(1500);
   assert.equal(breath() >> SAVE & 1, 0, "tracks changed: they keep themselves, SAVE has nothing to say");
@@ -847,7 +871,7 @@ B.SAVE = 7;
   tap(B.HOME); peak(100);
   assert.equal(ex.web_lit_level(2) >> B.FX & 1 || ex.web_lit_buttons() >> B.FX & 1, 1, "a button not lit glows");
   assert.equal((ex.web_lit_level(2) | ex.web_lit_level(0)) >> B.REC & 1, 0, "REC does not glow (its red would say something)");
-  for (let p = 0; p < 128; p++) {
+  for (let p = 0; p < 105; p++) {
     ex.web_midi(0xC0, p, 0); peak(90);
     assert.equal(breath() >> SAVE & 1, 0, "place " + (p + 1) + " as it was loaded: nothing to save, SAVE does not breathe");
   }
@@ -879,10 +903,12 @@ B.SAVE = 7;
   const slot = () => e.web_test_slot() & 255;
   e.web_midi(0xC0, 5, 0); run(20);
   assert.equal(slot(), 5, "program change 5: place 6");
-  e.web_midi(0xC3, 127, 0); run(20);
-  assert.equal(slot(), 127, "on any channel: place 128");
+  e.web_midi(0xC3, 99, 0); run(20);
+  assert.equal(slot(), 99, "on any channel: place 100");
+  e.web_midi(0xC0, 105, 0); run(20);
+  assert.equal(slot(), 99, "an empty place: the sound stays");
   e.web_midi(0xB0, 0, 1); e.web_midi(0xC0, 0, 0); run(20);
-  assert.equal(slot(), 127, "bank 1, an empty place: the sound stays");
+  assert.equal(slot(), 99, "bank 1, an empty place: the sound stays");
   e.web_midi(0xB0, 0, 0); e.web_midi(0xC0, 9, 0); run(20);
   {                                                          // a sound into place 129, as a computer puts it there: place 10's
     const sx = bytes => { new Uint8Array(e.memory.buffer, e.web_sysex_buf(), 640).set(bytes); e.web_sysex(bytes.length); run(12); };
@@ -908,12 +934,15 @@ B.SAVE = 7;
   e.web_midi(0x90, 60, 100); run(20); e.web_midi(0x80, 60, 0); run(20);   // (notes as before)
   // PRESETS on the FM-1 sends the place out: bank select (CC 0, CC 32), then the program change
   const n0 = e.web_test_midi_count();
-  e.web_midi(0xC0, 126, 0); run(20);
+  e.web_midi(0xC0, 91, 0); run(20);
   assert.equal(e.web_test_midi_count(), n0, "a program change that came in is not sent back");
   e.web_enc(2, 1); run(20);
-  assert.equal(slot(), 127, "PRESETS up: place 128");
+  assert.equal(slot(), 99, "PRESETS up: Space, in the version it was last in (place 100)");
   assert.equal(e.web_test_midi_count(), n0 + 3, "three messages out");
-  assert.equal(e.web_test_midi_last(), 0xC0 << 16 | 127 << 8, "the last one: program 127");
+  assert.equal(e.web_test_midi_last(), 0xC0 << 16 | 99 << 8, "the last one: program 99");
+  e.web_enc(2, 1); run(20);
+  assert.equal(slot(), 100, "FM kit before the user bank");
+  assert.equal(e.web_test_midi_last(), 0xC0 << 16 | 100 << 8, "program 100 selects the kit");
   e.web_enc(2, 1); run(20);
   assert.equal(slot(), 128, "PRESETS up again: place 129");
   assert.equal(e.web_test_midi_last(), 0xC0 << 16 | 0 << 8, "program 0 (in bank 1)");
@@ -1130,21 +1159,20 @@ B.SAVE = 7;
   c.sx([...HEAD, 9, 0x40]);
   assert.equal(c.reply()[6], 0, "set to none: the track follows the keys again");
 }
-// each sound looks its own, at rest too (below the names of the values, above its own). The same picture only for twins: sounds with
-// the same operators, that differ in the envelopes' scaling, a step of DETUNE or the vibrato
+// each sound looks its own, at rest too (below the names of the values, above its own).
 {
   const e = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {})).instance.exports;
   e._initialize?.(); e.web_nor_erase(); e.web_boot(); e.web_test_still(1);
   const run = ms => { for (let k = 0; k < ms * 44.1 / 128; k++) e.web_render(128); };
   run(2500);
   const seen = [], twins = [];
-  for (let p = 0; p < 128; p++) {
+  for (let p = 0; p < 105; p++) {
     e.web_midi(0xC0, p, 0); run(1100);
     const px = new Uint16Array(e.memory.buffer, e.web_screen(), 240 * 240).slice(240 * 24, 240 * 212);
     seen.forEach((q, o) => { if (px.every((v, i) => v === q[i])) twins.push((o + 1) + "=" + (p + 1)); });
     seen.push(px);
   }
-  assert.equal(twins.sort().join(" "), "116=120 116=124 120=124 32=79 42=62", "each sound has its own picture, but for the twins");
+  assert.equal(twins.sort().join(" "), "", "each sound has its own picture");
 }
 // the loop keeps itself (src/keep.c): playing, without SAVE, and whatever moment the power goes
 {
@@ -1237,6 +1265,28 @@ B.SAVE = 7;
   assert.ok(c.e.web_test_keep_free() > low || low > 4, "quiet: room again (" + low + " -> " + c.e.web_test_keep_free() + ")");
   assert.equal(c.e.web_test_erase_loud(), 0, "and still none while something sounded");
   assert.equal((await boot(c.nor())).notes(), c.notes(), "the last loop is the one kept");
+  // a computer records over USB: a page would be a gap in the recording, so none while it sounds
+  const r = await boot(norA);
+  r.e.web_test_recorded(1);
+  r.tap(SEQ); r.tap(PLAY); r.e.web_enc(KNOB1 + 2, 1);
+  const r0 = r.e.web_keep_count();
+  let pages = 0, loud = 0;
+  for (let i = 0; i < 30000 * 44.1 / 128; i++) {
+    r.e.web_render(128);
+    const l = new Float32Array(r.e.memory.buffer, r.e.web_out_l(), 128);
+    if (l.some((v) => Math.abs(v) > 1e-3)) loud = i;
+    if (r.e.web_keep_count() !== r0 + pages) { pages = r.e.web_keep_count() - r0; assert.ok(i - loud > 10, "recorded: no page while it sounds"); }
+  }
+  const keys = (ms) => { for (let t = 0; t < ms; t += 200) { r.e.web_keys(1 << 7 + t / 200 % 2); r.run(200); } };   // (no pause)
+  keys(600); r.e.web_enc(KNOB1 + 2, 1); const r1 = r.e.web_keep_count(); keys(14000);
+  assert.equal(r.e.web_keep_count(), r1, "recorded and sounding: it waits");
+  r.e.web_test_load(70); r.e.web_test_recorded(0); keys(6000);
+  assert.equal(r.e.web_keep_count(), r1, "over, but the sound needs its time: not yet");
+  r.e.web_test_load(0); keys(6000);
+  assert.ok(r.e.web_keep_count() > r1, "the recording is over: the loop keeps itself");
+  r.e.web_test_recorded(1); r.e.web_keys(0); r.tap(PLAY); r.step(1, 2); const r2 = r.e.web_keep_count(); r.run(8000);
+  assert.ok(r.e.web_keep_count() > r2, "recorded, but quiet: kept");
+  assert.equal((await boot(r.nor())).notes(), r.notes(), "and it comes back");
   // it does not go in: SAVE says so, and takes it
   c.e.web_test_keep_fail(1); c.step(9, 9); c.run(25000);
   assert.equal(c.e.web_lit_level(4) >> SAVE & 1, 1, "not kept: SAVE breathes");
@@ -1280,7 +1330,7 @@ B.SAVE = 7;
   tap(HOME);                                                // on another page SAVE is the sound's, as before
   e.web_buttons(1 << SAVE); run(400); e.web_buttons(0); run(60);
   assert.equal(e.web_flash_writes_count(), w0 + 5, "SAVE on HOME: the sound into its place (the settings' piece, the sound's, the tracks')");
-  assert.equal(state() >> 17, 0, "and no other place is made");
+  assert.equal(state() >> 17, 1, "the first instrument save makes one user copy");
 }
 // SAVE on the SEQ page keeps the sound in the hands as it is, edits and effects too: back after a restart
 {
@@ -1402,7 +1452,8 @@ B.SAVE = 7;
   const loud = n => { let s = 0; for (let k = 0; k < n; k++) { e.web_render(128); for (const x of new Float32Array(e.memory.buffer, e.web_out_l(), 128)) s += x * x; } return Math.sqrt(s / (n * 128)); };
   const FILTER = 1, REVERB = 5;
   run(900);
-  e.web_midi(0xC0, 0, 0); run(30);                          // the keys: place 1, as it comes (its effects off)
+  e.web_midi(0xC0, 11, 0); run(30);                         // the keys: place 12 (CHURCH: the reverb is a large HALL), its effects off
+  e.web_buttons(1 << 0); run(400); e.web_buttons(0); run(60);
   assert.equal(e.web_test_hands() >> 8, 0, "the keys' effects are off");
   e.web_test_track(1, 0);
   // a track's note, plain; then through the track's own low-pass at its lowest: far quieter
@@ -1487,7 +1538,7 @@ B.SAVE = 7;
     return e;
   };
   const name = (e, i) => { let s = ""; for (let k = 0; k < 10; k++) s += String.fromCharCode(e.web_test_name(i, k)); return s; };
-  const all = e => [0, 20, 40, 77, 127].map(i => name(e, i)).join("|");
+  const all = e => [0, 10, 20, 33, 49, 50, 99].map(i => name(e, i)).join("|");
   const flash = e => new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice();
   const run = (e, n) => { for (let k = 0; k < n; k++) e.web_render(128); };
   const hold = (e, b, n) => { e.web_buttons(1 << b); run(e, n); e.web_buttons(0); run(e, 60); };
@@ -1499,13 +1550,13 @@ B.SAVE = 7;
   assert.equal(all(two), names, "after SAVE on SEQ and a restart every factory sound is as it was");
   assert.equal(two.web_test_slot() >> 17, 0, "and none of your places holds anything");
   for (let k = 0; k < 140; k++) { two.web_enc(PRESETS, 1); run(two, 6); }
-  assert.ok((two.web_test_slot() & 255) < 128, "PRESETS goes round the 128 factory sounds only");
+  assert.ok((two.web_test_slot() & 255) < 105, "PRESETS goes round the instruments only");
   const other = await boot();                               // its first save: a sound, on HOME
   other.web_midi(0xC0, 30, 0); run(other, 30);
   hold(other, HOME, 30); hold(other, SAVE, 400);
   const three = await boot(flash(other));
   assert.equal(all(three), names, "after a first SAVE of a sound and a restart, too");
-  assert.equal(three.web_test_slot() & 255, 30, "on the place that was saved (31)");
+  assert.equal(three.web_test_slot() & 255, 128, "the first saved instrument copy is in place 129");
   // a store left damaged by the earlier fault (places never written: 0xFF) is put right at the start
   const bad = flash(other);
   const at = 0x97000 + 30000;                               // somewhere in the sounds
@@ -1513,6 +1564,45 @@ B.SAVE = 7;
   const four = await boot(bad);
   assert.equal(all(four), names, "a store with unwritten places: the factory's sounds are back");
   assert.ok((four.web_test_slot() >> 17) <= 1, "and no place of yours is made up");
+}
+// a store from before the instruments (the first 128 places M-VAVE's bank, made with that version): the instruments take
+// its first places, and nothing of one's own goes: sounds put there, the bank's that were changed (5: TONE +9, 100: -7),
+// what the tracks play (11, 41), the loop with a step that was not SAVEd
+for (const full of [false, true]) {
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
+  const old = zlib.gunzipSync(fs.readFileSync(new URL(`fixtures/bank128-${full ? "full" : "store"}.bin.gz`, import.meta.url)));
+  const boot = async (nor) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    e._initialize?.();
+    new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).set(nor);
+    e.web_boot(); e.web_test_still(1);
+    for (let k = 0; k < 900; k++) e.web_render(128);
+    return e;
+  };
+  const name = (e, i) => { let s = ""; for (let k = 0; k < 10; k++) s += String.fromCharCode(e.web_test_name(i, k)); return s.trimEnd(); };
+  const flash = e => new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice();
+  const at = full ? [105, 106, 107, 108] : [129, 131, 132, 133];   // (all of 129..256 taken: the empty places after the instruments)
+  let nor = old;
+  for (const start of ["the first start", "the next one"]) {
+    const e = await boot(nor), places = Array.from({ length: 256 }, (_, i) => i).filter(i => e.web_test_tone(i) !== -128);
+    const say = (x) => `${full ? "full, " : ""}${start}: ${x}`;
+    assert.equal([0, 4, 10, 40, 49, 50, 99].map(i => name(e, i)).join(), "E-PIANO,SOFT KEYS,ORGAN,MARIMBA,CELESTA,SAW LEAD,DRONE", say("the instruments are there"));
+    assert.equal(at.map(i => name(e, i) + " " + e.web_test_tone(i)).join(), "PIANO 2 9,SYN LEAD 3 0,GUITAR 3 0,WAVES -7", say("the changed ones, and those the tracks play, are kept"));
+    if (full) for (let i = 128; i < 256; i++) assert.equal(name(e, i), "OWN " + (i + 1), say("one's own are where they were"));
+    else assert.equal(name(e, 128) + name(e, 130), "MINE AMINE B", say("one's own are where they were"));
+    assert.equal(name(e, 100), "FM KIT", say("instrument 21 starts at 101"));
+    assert.equal(e.web_test_tone(127), -128, say("128 stays free"));
+    assert.equal(places.length, full ? 105 + 4 + 128 : 105 + 6, say("and nothing else"));
+    assert.equal(e.web_test_slot() & 255, at[2], say("the sound in the hands is the one it was"));
+    assert.equal(Array.from({ length: 16 }, (_, i) => e.web_test_step(i)).join(""), "1000100000000000", say("the loop, with the step that was not SAVEd"));
+    assert.equal(e.web_lit_level(4) >> 7 & 1, 0, say("nothing to save"));
+    assert.equal(e.web_flash_writes_count(), start === "the first start" ? 1 : 0, say("stored once"));
+    e.web_buttons(1 << 9); for (let k = 0; k < 30; k++) e.web_render(128); e.web_buttons(0); for (let k = 0; k < 30; k++) e.web_render(128);
+    const stored = flash(e);
+    e.web_enc(0, -1); for (let k = 0; k < 30; k++) e.web_render(128);
+    assert.equal(e.web_test_slot() & 255, at[1], say("track 1 has its sound"));
+    nor = start === "the first start" ? stored : nor;
+  }
 }
 // two cores: some of the tracks are rendered on the second one. What comes out is the same to the sample as with
 // one core, whichever tracks it takes (here the second core is the test's: it does its share at once)
@@ -1622,5 +1712,101 @@ B.SAVE = 7;
   const seen = new Map();
   for (let k = 0; k < 600; k++) { g.web_render(128); const m = sent(g); if ((m >> 16 & 0xF0) === 0x90 && (m & 127)) seen.set(m >> 8 & 127, m & 127); }
   assert.deepEqual([...seen.entries()].sort((x, y) => x[0] - y[0]), [[55, 33], [62, 120]], "the arpeggiator plays each note as hard as its key was struck");
+}
+{ // FM KIT: sound, choke, live layering and playback on a background track
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
+  const boot = async (saved) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    e._initialize?.(); e.web_nor_erase();
+    if (saved) new Uint8Array(e.memory.buffer, e.web_nor(), saved.length).set(saved);
+    e.web_boot(); e.web_test_still(1);
+    const run = n => {
+      let peak = 0;
+      while (n--) {
+        e.web_render(128);
+        for (const x of new Float32Array(e.memory.buffer, e.web_out_l(), 128)) peak = Math.max(peak, Math.abs(x));
+      }
+      return peak;
+    };
+    run(900);
+    if (!saved) { e.web_midi(192, 100, 0); run(30); }
+    return {e, run, tap(b, n = 30) { e.web_buttons(1 << b); run(n); e.web_buttons(0); run(30); }};
+  };
+  const attacks = Array.from({length: 12}, () => new Set());
+  for (let version = 0; version < 5; version++) {
+    const {e, run} = await boot();
+    e.web_midi(192, 100 + version, 0); run(30);
+    assert.equal(e.web_test_slot() & 255, 100 + version);
+    assert.equal(e.web_test_tone(127), -128, "the standalone kit is gone");
+    const peaks = new Set();
+    for (let note = 60; note < 72; note++) {
+      e.web_midi(144, note, 110);
+      const peak = run(32);
+      assert.ok(peak > .01 && peak < 1, "audible kit key " + note);
+      peaks.add(peak);
+      attacks[note - 60].add(peak);
+      e.web_midi(128, note, 0); run(500);
+    }
+    assert.equal(peaks.size, 12, "distinct drum attacks");
+    // After silence the motionless picture must still reflect the last patch.
+    const picture = note => {
+      e.web_midi(144, note, 100); run(30); e.web_midi(128, note, 0); run(1200);
+      return new Uint16Array(e.memory.buffer, e.web_screen(), 240 * 240).slice(240 * 24, 240 * 212);
+    };
+    const kick = picture(60), snare = picture(62), hat = picture(66);
+    assert.notDeepEqual(snare, kick, "snare has its own layout");
+    assert.notDeepEqual(hat, snare, "hat has its own layout");
+    assert.deepEqual(picture(60), kick, "kick restores its layout");
+    e.web_enc(2, -1); run(30); e.web_enc(2, 1); run(30);
+    assert.equal(e.web_test_slot() & 255, 100 + version, "PRESETS remembers the kit version");
+  }
+  assert.ok(attacks.every(a => a.size === 5), "all twelve pads change across the five kits");
+  { // Copy Glass, rename the copy by SysEx, then listen to the snare after a restart.
+    const {e, run, tap} = await boot();
+    e.web_midi(192, 104, 0); run(30);
+    tap(7, 350);
+    assert.equal(e.web_test_slot() & 255, 128);
+    const sx = bytes => {
+      new Uint8Array(e.memory.buffer, e.web_sysex_buf(), 640).set([0x7D, 0x6F, 0x72, 0x62, ...bytes]);
+      e.web_sysex(bytes.length + 4); run(12);
+      return Array.from(new Uint8Array(e.memory.buffer, e.web_sysex_reply(), e.web_sysex_reply_n()));
+    };
+    const blob = sx([8, 1, 0]).slice(8);
+    blob.splice(118, 10, ...Buffer.from("MY GLASS  "));
+    blob[128] = -blob.slice(0, 128).reduce((a, b) => a + b) & 127;
+    sx([0]); sx([7, 0, 0, 1, 0, ...blob]); sx([3, 1]);
+    const copy = await boot(new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice());
+    assert.equal(copy.e.web_test_name(128, 0), 77);
+    copy.e.web_midi(176, 0, 1); copy.e.web_midi(192, 0, 0); copy.run(40);
+    const glass = await boot();
+    glass.e.web_midi(192, 104, 0); glass.run(40);
+    for (const x of [copy, glass]) x.e.web_midi(144, 62, 110);
+    assert.equal(copy.run(32), glass.run(32), "renaming a kit keeps the other drums");
+  }
+  const tail = async choke => {
+    const {e, run} = await boot();
+    e.web_midi(144, 70, 110); run(20); e.web_midi(128, 70, 0); run(5);
+    if (choke) e.web_midi(144, 66, 110);
+    run(20); e.web_midi(128, 66, 0); run(65);
+    return run(20);
+  };
+  assert.ok(await tail(true) < .1 * await tail(false), "closed hat cuts off a released open hat");
+  const {e, run, tap} = await boot();
+  const SAVE = 7, SEQ = 9, PLAY = 10, REC = 11;
+  tap(SAVE, 350);
+  assert.equal(e.web_test_slot() & 255, 128, "SAVE copies FM KIT");
+  for (const slot of [100, 128]) assert.ok(e.web_test_fx(slot, 0) & 64);
+  tap(SEQ); tap(REC);
+  e.web_keys(1 << 7); run(6); e.web_keys(0); run(5);
+  e.web_keys(1 << 13); run(32);
+  e.web_keys(1 << 13 | 1 << 9); run(10); e.web_keys(0); run(10);
+  assert.deepEqual([e.web_test_step(0), e.web_test_step(1)], [2, 1], "layer the hat, then add a snare while holding it");
+  tap(PLAY); tap(SAVE, 350);
+  const again = await boot(new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice());
+  assert.equal(again.e.web_test_step(0), 2, "drum chord survives restart");
+  again.tap(SEQ); again.e.web_enc(0, 1); again.run(30);
+  again.e.web_midi(192, 10, 0); again.run(30);
+  again.e.web_buttons(1 << PLAY); again.run(10);
+  assert.ok(again.e.web_test_part_live(1) >= 2, "drums play together behind the next instrument");
 }
 console.log("ok");

@@ -25,9 +25,11 @@ static void *memmove(void *d, const void *s, unsigned n)
 #define FELUCCA_CPU2 1                    /* the FM core's two buses on the stack: each core its own (src/synth.c syn_part) */
 #include "../third_party/felucca/src/fm6_core.c"
 #include "voices.h"                       /* build/gen: the factory bank */
+#include "instruments.h"                  /* build/gen: orrery's own (tools/instruments.py) */
 #include "fx.c"
 #include "synth.c"
 #include "play.c"
 #include "gfx.c"
+#include "look.c"
 #include "keep.c"
 #include "app.c"

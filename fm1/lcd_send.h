@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* The frame to the panel: only the pieces that changed. The frame is looked at in tiles of 8 x 4 pixels, each
+/* The frame to the panel: only the pieces that changed. The frame is looked at in tiles of 4 x 4 pixels, each
  * remembered by a sum over its pixels; the changed tiles of a row go out as boxes, each with its own window. At the
  * panel's 12 MHz a whole frame takes 77 ms, what moves in a picture about 10. While one box goes out (DMA) the next
  * is made ready, so two buffers. Needs lcd_cmd, lcd_start (the DMA) and lcd_sync (its end); tests/lcd.c runs it
  * against a panel made of memory. */
-#define TILE_W 8u
+#define TILE_W 4u
 #define TILE_H 4u
 #define TILES (SCR_W / TILE_W)
 static uint32_t tile_sum[SCR_H / TILE_H][TILES];
@@ -25,6 +25,27 @@ static void lcd_box(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16
     lcd_start(px, w * h * 2u);
 }
 
+/* The device compiler keeps both loops at -Os. Spell out the four rows so
+ * the finer grid does not double the number of row loops per frame. */
+_Static_assert(TILE_W == 4u && TILE_H == 4u, "lcd_sum reads four rows of four pixels");
+static inline uint32_t lcd_sum_row(uint32_t sum, const px2_t *p)
+{
+    /* XOR before rotating so the device compiler emits a single rotate
+     * instead of distributing the shift over the preceding multiply. */
+    sum ^= p[0];
+    sum = (sum << 13 | sum >> 19) * 0x9E3779B1u;
+    sum ^= p[1];
+    return (sum << 13 | sum >> 19) * 0x9E3779B1u;
+}
+static inline uint32_t lcd_sum(const uint16_t *tile)
+{
+    const px2_t *p = (const px2_t *)(const void *)tile;
+    uint32_t sum = lcd_sum_row(0x811C9DC5u, p);
+    sum = lcd_sum_row(sum, p + SCR_W / 2u);
+    sum = lcd_sum_row(sum, p + SCR_W);
+    return lcd_sum_row(sum, p + 3u * SCR_W / 2u);
+}
+
 static void lcd_frame(const uint16_t *f)     /* (f: at an address of whole words) */
 {
     uint32_t r, t, i, j;
@@ -34,12 +55,7 @@ static void lcd_frame(const uint16_t *f)     /* (f: at an address of whole words
         for (t = 0; t <= TILES; t++) {
             uint32_t changed = 0;
             if (t < TILES) {
-                uint32_t sum = 0x811C9DC5u;
-                for (j = 0; j < TILE_H; j++) {
-                    const px2_t *p = (const px2_t *)(const void *)(row + j * SCR_W + t * TILE_W);
-                    for (i = 0; i < TILE_W / 2u; i++)   /* (turned each time: no bit stays where another change could undo it) */
-                        sum = ((sum << 13 | sum >> 19) ^ p[i]) * 0x9E3779B1u;
-                }
+                uint32_t sum = lcd_sum(row + t * TILE_W);
                 changed = lcd_all || sum != tile_sum[r][t];
                 tile_sum[r][t] = sum;
             }

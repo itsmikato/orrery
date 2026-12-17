@@ -13,7 +13,7 @@ const frames = n => {
 };
 const chord = on => [36, 48, 60, 67].forEach(n => ex.web_midi(on ? 0x90 : 0x80, n, on ? 90 : 0));
 frames(70);
-for (const id of [0, 44, 99, 105]) {
+for (const id of [0, 44, 59, 98, 99, 100, 102, 104]) {
   ex.web_midi(0xC0, id, 0); frames(20);
   chord(1); frames(20);
   ex.web_enc(1, 3); frames(20);

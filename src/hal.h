@@ -5,7 +5,7 @@
 #define HAL_H
 #include <stdint.h>
 
-#define ORRERY_VERSION "1.2.0"              /* shown under the name at start-up */
+#define ORRERY_VERSION "1.3.0"              /* shown under the name at start-up */
 #define SCR_W 240
 #define SCR_H 240
 #define AUDIO_FS 44100
@@ -63,6 +63,12 @@ static void hal_sysex_out(const uint8_t *p, uint32_t n);
 /* how much of its time the audio takes, in percent: the average in the low byte, the highest of the last two
  * seconds in the next (the emulator: 0) */
 static uint32_t hal_load(void);   /* lit: bit b the button labelled b, bit k key k */
+
+/* a computer takes the sound over USB right now (the emulator: never); and how that went: packets (one a ms), gaps,
+ * times the sound came late, times it was thrown away, the least and the most frames in hand, and by how many ppm the
+ * sound is read faster than it is made (its clock against the computer's); hal_load; sound blocks late since the start */
+static int hal_recorded(void);
+static void hal_record_stat(uint32_t v[9]);
 
 /* provided by the app */
 static void app_init(void);

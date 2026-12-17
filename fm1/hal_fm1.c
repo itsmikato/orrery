@@ -14,7 +14,11 @@
 #include <stdint.h>
 #define ORRERY_FREESTANDING 1
 #define FELUCCA_CDC 0
-#define FELUCCA_UAC 0
+#define FELUCCA_UAC 1                     /* a computer or a phone records the FM-1 over the cable (usb.c): what the speaker plays */
+#define FELUCCA_UAC_48K 0                 /* at 44.1 kHz only (usb_rate.h makes it even) */
+#define FELUCCA_UAC_DEEP 1                /* a block may take all of its time (three tracks and effects: 60 % and more) */
+#define FELUCCA_UAC_MIDI_LAST 1           /* macOS 13 to 15 show no audio device otherwise */
+#define HALF_FRAMES 128u                  /* (usb.c sizes its ring by it) */
 #define FELUCCA_OTA 1                     /* the update entry */
 #ifndef FELUCCA_ID
 #define FELUCCA_ID "FM-1_1310"            /* the identity the installer sees, == the package's */
@@ -23,7 +27,7 @@
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")
 #define FM1_CPU1 1                        /* the second core is built in (felucca-bsp chip/fm1_cpu1.h): src/synth.c hands it tracks */
 #define FM1_CPU1_FALLBACK 1               /* a misread, a fault or a late job on it: it is retired, one core until power-off */
-#define ORRERY_BUILD 0x01020000u          /* a number of this build: a bar on the second core set by another build is lifted */
+#define ORRERY_BUILD 0x01030000u          /* a number of this build: a bar on the second core set by another build is lifted */
 #include "fm1_time.h"
 #include "fm1_sys.h"
 #include "fm1_irq.h"
@@ -54,6 +58,7 @@ static void touch_note(uint32_t k, uint32_t vel, uint32_t ms);
 #include "libc.c"
 #include "usb.c"
 #include "ota.c"
+#include "usb_rate.h"
 #include "../src/hal.h"
 
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
@@ -298,6 +303,13 @@ static void hal_leds(uint32_t buttons, uint32_t keys)
 
 /* ------------------------------------------------------------- audio --- */
 static volatile uint32_t load_avg_q4, load_peak, load_peak_ms;   /* percent of a half buffer's time the render took */
+static int hal_recorded(void) { return uac.alt && uac.flowing && usb.config; }
+static uint32_t hal_load(void);
+static void hal_record_stat(uint32_t v[9])
+{
+    v[0] = uac.pkts; v[1] = uac.missed; v[2] = uac.underruns; v[3] = uac.overruns; v[4] = uac.fill_lo; v[5] = uac.fill_hi;
+    v[6] = ur.more / 4295u; v[7] = hal_load(); v[8] = audio_late;
+}
 static uint32_t hal_load(void) { return ((load_avg_q4 + 8u) / 16u > 255u ? 255u : (load_avg_q4 + 8u) / 16u) | (load_peak > 255u ? 255u : load_peak) << 8; }
 static void hal_sysex_out(const uint8_t *p, uint32_t n)   /* (dropped with no host) */
 {
@@ -315,10 +327,34 @@ static void hal_midi_out(uint32_t status, uint32_t d1, uint32_t d2)
 {
     midi_out_event((status >> 4) | status << 8 | (d1 & 127u) << 16 | (d2 & 127u) << 24);   /* (dropped with no host) */
 }
-#define HALF_FRAMES 128u
 #define HALF_WORDS (HALF_FRAMES * 2u)
 static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
 static void app_audio(int32_t *out);
+#define RATE_TGT UA_PRIME                 /* frames in usb.c's ring when a half starts to render: the middle of its band */
+_Static_assert(HALF_FRAMES == 128u, "usb_rate_fill counts on it");
+#define RATE_FAR 60                       /* this far off, usb.c's packets help with a frame more or less each */
+static void record_start(void)            /* before a half is rendered */
+{
+    uint32_t went = uac.go;
+    int32_t off;
+    uac_render_start();
+    if (!uac.feed)
+        return;
+    if (!went) {
+        usb_rate_start();
+        return;
+    }
+    off = (int32_t)uac.fill_min - (int32_t)RATE_TGT;
+    usb_rate_fill(off);
+    if (off > -RATE_FAR && off < RATE_FAR)
+        uac.fill_min = RATE_TGT;          /* (its packets then keep to 44.1 a millisecond, the computer's) */
+}
+static void record_block(const int32_t *o)
+{
+    static int32_t even[2u * AUDIO_BLOCK];
+    if (uac.feed)
+        uac_tap(even, usb_rate_run(o, AUDIO_BLOCK, even));
+}
 void fm1_alnk0_irq(void)                  /* via isr_alnk0 (fm1_isr.S) */
 {
     uint8_t p = fm1_audio_pending();
@@ -326,8 +362,11 @@ void fm1_alnk0_irq(void)                  /* via isr_alnk0 (fm1_isr.S) */
     if (p & FM1_AUDIO_HALF) {
         uint32_t half = fm1_audio_free_half(), b, i, t0 = fm1_ticks(), pct;
         int32_t *o = &abuf[half * HALF_WORDS];
-        for (b = 0; b < HALF_FRAMES; b += AUDIO_BLOCK)
+        record_start();
+        for (b = 0; b < HALF_FRAMES; b += AUDIO_BLOCK) {
             app_audio(o + 2u * b);
+            record_block(o + 2u * b);   /* (all 16 bits of it: before the 6 dB) */
+        }
         for (i = 0; i < HALF_WORDS; i++)
             o[i] >>= 1;                   /* 24 bits with 6 dB to spare, as Felucca sends them */
         fm1_audio_ack_half();

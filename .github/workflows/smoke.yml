@@ -49,3 +49,9 @@ jobs:
           node tests/frames.mjs build/frames.raw
           cc -O1 -Wall -Wextra -fsanitize=address,undefined tests/lcd.c -o build/lcd
           ./build/lcd build/frames.raw
+
+      - name: The recording over USB is clean and even (fm1/usb_rate.h)
+        run: |
+          python3 tools/gen_usb_fir.py build/gen/usb_fir.h
+          cc -O1 -Wall -Wextra -fsanitize=address,undefined -Ibuild/gen tests/usb_rate.c -lm -o build/usb_rate_test
+          ./build/usb_rate_test

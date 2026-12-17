@@ -59,6 +59,16 @@ int main(int argc, char **argv)
     check("the same again");
     if (sent)
         die("sent something though nothing changed");
+    f[3] = 1;
+    check("one pixel at a tile edge");
+    if (sent != 32)
+        die("one pixel should send just one 4 x 4 tile");
+    sent = boxes = 0;
+    f[3] = 0;
+    f[4] = 1;
+    check("moving across the tile edge");
+    if (sent != 64 || boxes != 1)
+        die("neighbouring tiles should share a window");
     srand(1);
     for (k = 0; k < 4000; k++) {          /* pixels, the corners among them, and the top bit alone */
         for (i = 0; i < (uint32_t)rand() % 40u; i++)

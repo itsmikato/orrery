@@ -5,6 +5,25 @@ What the [README](../README.md) leaves out: how things work inside, how to build
 Orrery was called orbit while it was made, and renamed for its first release because another FM-1 firmware has that name.
 The messages a computer sends it still begin with `orb`, and a backup from then is still taken.
 
+## FM KIT
+
+Instrument 21 uses places 101–105 (MIDI bank 0, programs 100–104). Clearing one restores its
+factory version. On upgrade, the old unmodified standalone FM KIT at 128 is removed when
+it matches the factory kit at 101. Other sounds at 128 stay in place. The sound and track settings use bit 6 of the effects mask for kit playback.
+Bits 0–5 still select effects. The store size and SysEx lengths are unchanged. Keep the full
+Orrery backup to preserve kit routing. A DX7 voice alone carries only the kick. Older firmware
+cannot play the kit and can discard the flag when saving.
+
+`tools/instruments.py` derives seven patches per kit from DRUMS using algorithms 5, 1, 19, 22 and 32.
+`src/kit.c` unpacks them once. Each kit has a distinct kick transpose, preserved through edits
+and renames. Changing that byte externally can change which set of drums plays. HOME uses
+the latest foreground drum for the operator picture and lights only that patch’s operators.
+The centre scope still shows the mix. EDIT shows the editable kick.
+The editable kick travels with the sound. The baked patch mirrors the flag in bit 6 of the
+algorithm byte. The synth masks the algorithm to five bits and selects a patch and pitch
+per voice while retaining the original key for note-off. Kit keys bypass glide and transpose.
+Live recording adds distinct notes to the nearest step. All four notes share one velocity.
+
 ## What has been tested
 
 Everything runs in the browser
@@ -40,7 +59,8 @@ effects too), and no sound to a place; on the other pages SAVE
 stores the sound, and the tracks with it. Loops keep themselves, SAVE or not: while any track has a note, the tracks
 with their sounds, the sound in the hands and the settings are kept two seconds after the last change (at least every
 ten while they go on changing), playing or not, and are there again when the instrument is switched on. An emptied
-loop stays empty. A changed sound goes into its place only with SAVE. (`src/keep.c`: a record of its own in the flash
+loop stays empty. A changed sound goes into its place only with SAVE. The first SAVE of a built-in instrument copies it
+to the next free user place (129..256), leaving the instrument as it came; later saves replace that copy. (`src/keep.c`: a record of its own in the flash
 each time, beside what SAVE keeps, after the way h1 does it; a power-off in the middle of one leaves the one before.) The keys feel how hard they are struck: harder is
 louder and, as far as a sound's operators listen to it, brighter. (There are no velocity sensors; the strength is
 read from the resistance of the carbon pill under each key, `src/touch.c`. The seven top keys are read more
@@ -50,7 +70,7 @@ notes' velocity; notes coming in are played with theirs.
 
 ## MIDI in detail
 
-Over USB-MIDI a program change picks a sound, on any channel: programs 0..127 are the places 1..128. Bank select
+Over USB-MIDI a program change picks a sound, on any channel: programs 0..127 are the places 1..128 (1..105: the twenty-one instruments, five versions each). Bank select
 (CC 0 or CC 32) at 1 before it reaches the places 129..256, both at 0 go back; the bank is kept until the
 next bank select. An empty place leaves the sound as it is.
 Turning PRESETS sends the same out on channel 1: bank select (CC 0, CC 32), then the program change, so a
@@ -69,7 +89,7 @@ orrery_load.py BANK.syx --only 1,5,9-12   only these
 orrery_load.py BANK.syx --to 161          into 161 and on, replacing what is there
 orrery_load.py --set SET.json             sounds with effects and settings (the format: `orrery_load.py --help`)
 orrery_load.py --rename 129 "MY PAD"      another name for a place's sound
-orrery_load.py --clear 129-160            places as they were at first (1..128: the factory's sound again)
+orrery_load.py --clear 129-160            places as they were at first (1..105: the instruments' sounds again, the others empty)
 orrery_load.py --status                   how many places are in use
 orrery_load.py --backup FILE.json         all 256 sounds, the four tracks with their sounds and the settings into a file
 orrery_load.py --restore FILE.json        a backup back onto the FM-1
@@ -96,7 +116,7 @@ above `app_sysex`. No DX7 sounds are part of this repository beyond the stock ba
 | `src/play.c`, `src/fx.c` | The clock, arpeggiator and sequencer; the six effects |
 | `tools/check_fm1.py` | Checks on the device build that need no device |
 | `tools/orrery_load.py` | Sounds, sets, names and backups between a computer and the FM-1 |
-| `tools/` | Generators: the font, the factory voices |
+| `tools/` | Generators: the font, the instruments (`instruments.py`), M-VAVE's bank (to recognise it in a store from before them) |
 | `tests/smoke.mjs` | Boots the browser build, plays voices, checks sound and screen |
 | `tests/lcd.c` | Sends frames (`tests/frames.mjs`) through the FM-1's screen code to a panel made of memory, checks every pixel |
 | `tests/fixtures/` | A store written by the layout before, for the test that carries saved sounds over |

@@ -218,7 +218,9 @@ static void play_block(void)
             pair = 2u * beat_q8 * RATE_NUM[play.arp_rate % 6u] / RATE_DEN[play.arp_rate % 6u];
             on = pair * play.swing / 100u;    /* SWING: the first of two steps the longer */
             play.len_q8 = play.step & 1u ? pair - on : on;
-            play.sounding[0][0] = play_shifted(arp_note(play.step, &place, &vel));
+            play.sounding[0][0] = arp_note(play.step, &place, &vel);
+            if (!part_kit(0))
+                play.sounding[0][0] = play_shifted(play.sounding[0][0]);
             play.nsound[0] = 1;
             play.spart[0] = 0;
             play.now = (uint8_t)place;
@@ -267,7 +269,7 @@ static void play_block(void)
                     if (!play.tleft[t])
                         play.tleft[t] = 1;
                     for (i = 0; i < step_n(st) && i < 4u; i++) {
-                        play.sounding[t][i] = play_shifted(st->note[i]);
+                        play.sounding[t][i] = part_kit(part) ? st->note[i] : play_shifted(st->note[i]);
                         if (part)
                             syn_event_part(part, play.sounding[t][i], step_vel(st));
                         else
