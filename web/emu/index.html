@@ -158,9 +158,11 @@ kbd { font: 600 11px ui-monospace, Menlo, monospace; border: 1px solid var(--rul
       const main = document.querySelector("main"), wide = matchMedia("(min-width: 701px), (orientation: landscape)");
       const report = () => window.parent.postMessage({ liveHeight: Math.ceil(main.getBoundingClientRect().height) }, location.origin);
       new ResizeObserver(report).observe(main);
+      let fit = null;                                 // a new fit is answered: the first height may have gone out before anyone listened
       addEventListener("message", (e) => {            // the wide panel is 1000 : 624: no wider than what fits above the fold
         if (e.origin !== location.origin || typeof e.data?.liveFit !== "number") return;
         main.style.maxWidth = wide.matches ? Math.max(560, Math.min(1040, Math.round((e.data.liveFit - 90) * 1000 / 624))) + "px" : "";
+        if (fit !== e.data.liveFit) { fit = e.data.liveFit; report(); }
       });
     }
   }

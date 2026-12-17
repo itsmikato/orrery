@@ -10,14 +10,14 @@ you can watch it move as you play.
 - **Keys that feel how hard you play**, and MIDI over USB.
 
 [![Install on The Firmware Hub](https://img.shields.io/badge/install-The%20Firmware%20Hub-4c9bff?style=for-the-badge)](https://thefirmwarehub.com/firmware/orrery/)
-[![Play it in the browser](https://img.shields.io/badge/play-in%20the%20browser-46dc82?style=for-the-badge)](https://itsmikato.github.io/orrery/index.html)
+[![Play it in the browser](https://img.shields.io/badge/play-in%20the%20browser-46dc82?style=for-the-badge)](https://mikato.studio/orrery)
 
 <p>
 <img src="docs/img/sound-1.png" width="200" alt="Piano 1: six operators on two orbits"> <img src="docs/img/sound-45.png" width="200" alt="Guitar 4: a tilted system with wavy planets"> <img src="docs/img/sound-100.png" width="200" alt="Waves: spiky planets on one orbit"> <img src="docs/img/sound-51.png" width="200" alt="Bass 5: six orbits close together">
 </p>
 
-You don't need an FM-1 to try it: [play it in the browser](https://itsmikato.github.io/orrery/index.html).
-Everything on one page: the [cheat sheet](https://itsmikato.github.io/orrery/cheatsheet.html).
+You don't need an FM-1 to try it: [play it in the browser](https://mikato.studio/orrery).
+Everything on one page: the [cheat sheet](https://mikato.studio/orrery/cheatsheet.html).
 News and questions: [orrery updates](https://github.com/itsmikato/orrery/discussions/2).
 
 ## Install
