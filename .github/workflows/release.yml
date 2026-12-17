@@ -1,0 +1,31 @@
+# The package for the FM-1, built from this repository by GitHub and signed: anyone can check that orrery.fwsc is
+# what this source gives (README.md, "The device"). The building is the FM-1 community's shared builder,
+# zvenson/fm1-build; The Firmware Hub shows "Built from source" for what it signs. What is built is tools/ci_fm1.sh.
+#
+# A pushed tag vX.Y.Z puts the package into the release of that tag (a draft that is there already, or a new one).
+# "Run workflow" builds and signs without a release: the package is the run's artifact.
+name: Release build
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    if: github.repository == 'itsmikato/orrery'   # (signing is for the public repository)
+    uses: zvenson/fm1-build/.github/workflows/build.yml@v2
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      build: |
+        if [ "$GITHUB_REF_TYPE" = tag ]; then   # the tag and the source name the same version
+          grep -q "ORRERY_VERSION \"${GITHUB_REF_NAME#v}\"" src/hal.h || { echo "src/hal.h is not ${GITHUB_REF_NAME}"; exit 1; }
+        fi
+        tools/ci_fm1.sh
+      packages: build/release/*.fwsc
