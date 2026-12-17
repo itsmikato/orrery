@@ -23,7 +23,7 @@
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")
 #define FM1_CPU1 1                        /* the second core is built in (felucca-bsp chip/fm1_cpu1.h): src/synth.c hands it tracks */
 #define FM1_CPU1_FALLBACK 1               /* a misread, a fault or a late job on it: it is retired, one core until power-off */
-#define ORRERY_BUILD 0x01000200u          /* a number of this build: a bar on the second core set by another build is lifted */
+#define ORRERY_BUILD 0x01000300u          /* a number of this build: a bar on the second core set by another build is lifted */
 #include "fm1_time.h"
 #include "fm1_sys.h"
 #include "fm1_irq.h"
@@ -90,7 +90,7 @@ static void hal_unlock(uint32_t s) { irq_restore(s); }
 #define BAND 8u                           /* rows a transfer */
 static uint16_t band_px[SCR_W * BAND];    /* as the panel takes it: high byte first */
 static uint32_t band_sum[SCR_H / BAND];
-static uint8_t lcd_small[4];
+static uint8_t lcd_small[16];             /* a command's bytes, in RAM for the DMA */
 
 static void lcd_cmd(uint8_t c, const uint8_t *d, uint32_t n)
 {
@@ -100,6 +100,8 @@ static void lcd_cmd(uint8_t c, const uint8_t *d, uint32_t n)
     fm1_lcd_deselect();
     if (!n)
         return;
+    if (n > sizeof lcd_small)
+        n = sizeof lcd_small;
     for (i = 0; i < n; i++)
         lcd_small[i] = d[i];
     fm1_lcd_send_data(lcd_small, n);
@@ -130,19 +132,18 @@ static void lcd_fill_rows(uint32_t y, uint32_t h, uint16_t rgb)
     for (i = 0; i < SCR_H / BAND; i++)
         band_sum[i] = 0xFFFFFFFFu;        /* (hal_present sends everything again) */
 }
+#include "lcd_seq.h"                      /* LCD_SEQ: the panel's whole setup */
 static void lcd_init(void)
 {
-    static const uint8_t colmod = 0x55, madctl = 0x00;
-    fm1_lcd_hw_init();
+    uint32_t r;
+    fm1_lcd_hw_init();                    /* (12 MHz, the original's clock: it stays at that) */
     fm1_delay_ms(50);
-    lcd_cmd(0x01, 0, 0);                  /* SWRESET */
-    fm1_delay_ms(150);
-    lcd_cmd(0x11, 0, 0);                  /* SLPOUT */
-    fm1_delay_ms(120);
-    lcd_cmd(0x3A, &colmod, 1);            /* RGB565 */
-    lcd_cmd(0x36, &madctl, 1);            /* top-left origin, RGB */
-    lcd_cmd(0x21, 0, 0);                  /* INVON: this panel is IPS */
-    lcd_cmd(0x13, 0, 0);                  /* NORON */
+    for (r = 0; r < sizeof LCD_SEQ; r += 2u + LCD_SEQ[r + 1u]) {
+        if (!LCD_SEQ[r])
+            fm1_delay_ms(LCD_SEQ[r + 2u]);
+        else
+            lcd_cmd(LCD_SEQ[r], LCD_SEQ + r + 2u, LCD_SEQ[r + 1u]);
+    }
     fm1_lcd_baud(4);
     lcd_fill_rows(0, SCR_H, 0);
     lcd_cmd(0x29, 0, 0);                  /* DISPON */

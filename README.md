@@ -6,7 +6,7 @@ The messages a computer sends it still begin with `orb`, and a backup from then 
 A small custom firmware for the M-VAVE FM-1: one six-operator FM sound, a page a button, four values in the
 colours of KNOB 1..4 over one picture. Unofficial; not affiliated with M-VAVE or Teenage Engineering.
 
-Status: version 1.0.2 (1.0 was released 2026-11-30; the packages are on the releases page). Everything runs in the browser
+Status: version 1.0.3 (1.0 was released 2026-11-30; the packages are on the releases page). Everything runs in the browser
 emulator and is covered by `tests/smoke.mjs`. On hardware it runs on one FM-1 (the first flash part, JEDEC
 856014): screen, sound, panel, LEDs, saving, and loading sounds from a computer as its owner saw them; installed
 from the official V15 and from Felucca, and left again for V15. The code takes the newer flash part (B36014)
@@ -165,7 +165,7 @@ on that unit. Install with felucca-bsp's `tools/fm1_install.py build/fm1/orrery.
 
 ## Licence
 
-GPL-3.0-only (`LICENSE`); `fm1/hal_fm1.c` and `fm1/app.ld` are MPL-2.0 (they follow felucca-bsp's example), and so
+GPL-3.0-only (`LICENSE`); `fm1/hal_fm1.c` and `fm1/app.ld` (not `fm1/lcd_seq.h`, the screen's setup after Felucca) are MPL-2.0 (they follow felucca-bsp's example), and so
 is `src/touch.c` (how hard a key is struck: after Charles Vestal's fm1-base, from Velo, MONK-1 and CTL-1).
 Third-party parts keep their own licences: see `third_party/licenses/`,
 `assets/OFL-SpaceMono.txt` (Space Mono).

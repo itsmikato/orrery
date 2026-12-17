@@ -23,7 +23,7 @@ const png = (name) => {
   const ih = Buffer.alloc(13); ih.writeUInt32BE(W, 0); ih.writeUInt32BE(W, 4); ih[8] = 8; ih[9] = 2;
   fs.writeFileSync(`${out}/${name}.png`, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ih), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
 };
-run0(350); png("splash1"); run0(500); png("splash2"); run0(900); png("splash3"); run0(900);
+run0(350); png("splash1"); run0(500); png("splash2"); run0(900); png("splash3"); run0(140); png("splash_name"); run0(760);
 const held = (b) => { ex.web_buttons(1 << b); run(900); ex.web_buttons(0); run(60); };
 const tap = (b) => { ex.web_buttons(1 << b); run(60); ex.web_buttons(0); run(60); };
 ex.web_keys(0b10010001); run(250); png("home");
