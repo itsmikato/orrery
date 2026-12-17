@@ -912,6 +912,15 @@ static void app_sysex(const uint8_t *p, uint32_t n)
         }
         break;
     case 9:
+        if (n == 6u && p[5] == 0x70u) {   /* the last presses as they were read (touch.c), and how many there were (0..119) */
+            static uint8_t r[7 + sizeof touch_log];
+            r[0] = 0x7D; r[1] = 'o'; r[2] = 'r'; r[3] = 'b'; r[4] = 0x7D;
+            r[5] = p[5];
+            r[6] = touch_logged;
+            memcpy(r + 7, touch_log, sizeof touch_log);
+            hal_sysex_out(r, sizeof r);
+            break;
+        }
         if (n == 6u && p[5] >= 0x50u && p[5] < 0x50u + 20u) {       /* a track's steps after the first sixteen, in five */
             static uint8_t r[6 + MORE_BLOB + 1];                    /* pieces of 24: 0x50 + 4 x piece + track */
             uint32_t s = 0;
@@ -994,7 +1003,7 @@ static void app_sysex(const uint8_t *p, uint32_t n)
             if (!(s & 127u)) {
                 memcpy(st, d, sizeof st);
                 for (i = 0; i < 24u; i++) {
-                    st[i].n = (uint8_t)clampi(st[i].n, 0, 4);
+                    st[i].n = step_clean(st[i].n);
                     st[i].off &= 127u;
                 }
                 lk = hal_lock();
@@ -1077,7 +1086,7 @@ static void app_sysex(const uint8_t *p, uint32_t n)
                     uint32_t lk;
                     memcpy(&pt, d, sizeof pt);
                     for (i = 0; i < SEQ_STEPS; i++) {
-                        pt.step[i].n = (uint8_t)clampi(pt.step[i].n, 0, 4);
+                        pt.step[i].n = step_clean(pt.step[i].n);
                         pt.step[i].off &= 127u;
                     }
                     lk = hal_lock();
@@ -1167,7 +1176,7 @@ static void app_init(void)
         memcpy(play.more, store.trk.more, sizeof play.more);   /* the tracks' steps after the first sixteen */
         for (t = 0; t < SEQ_TRACKS; t++)
             for (i = 0; i < SEQ_MORE; i++) {
-                play.more[t][i].n = (uint8_t)clampi(play.more[t][i].n, 0, 4);
+                play.more[t][i].n = step_clean(play.more[t][i].n);
                 play.more[t][i].off &= 127u;
             }
         for (t = 0; t < SEQ_TRACKS; t++) {
@@ -1267,7 +1276,7 @@ static int take_back(void)                /* 1: done */
 
 /* SEQ, recording: a key into the step (stopped: the cursor's; playing: the one playing). The first key of
  * a chord empties the step; all keys up: the step is done and, stopped, the cursor moves on */
-static void app_record(uint32_t note)
+static void app_record(uint32_t note, uint32_t vel)
 {
     seq_step_t *st;
     if (!app.rec_open)                    /* (a chord stays in the step its first key went into) */
@@ -1281,8 +1290,11 @@ static void app_record(uint32_t note)
         st->off = 0;
         app.rec_open = 1;
     }
-    if (st->n < 4u)
-        st->note[st->n++] = (uint8_t)note;
+    if (step_n(st) < 4u) {                /* a step has one strength: its hardest key's */
+        uint32_t n = step_n(st), lv = !n || vel > step_vel(st) ? step_level(vel) : st->n >> 3;
+        st->note[n] = (uint8_t)note;
+        st->n = (uint8_t)((n + 1u) | lv << 3);
+    }
 }
 
 /* SEL was pressed to be held with REC or SELECT: what the press itself did is taken back */
@@ -1559,9 +1571,9 @@ static void app_input(void)
             app.glo_key_ms = hal_ms() | 1u;
             app.key_live[k] = !(play.mode == PM_ARP && play.hold != 2u);
             if (!app.key_live[k]) {
-                play_arp_key(KEY_LOWEST + k, 1);
+                play_arp_key(KEY_LOWEST + k, in.vel[k] ? in.vel[k] : 100u, 1);
             } else {
-                syn_note(app.key_note[k], 100);
+                syn_note(app.key_note[k], in.vel[k] ? in.vel[k] : 100u);   /* as hard as it was struck */
                 if (play.mode == PM_SEQ && app.rec) {
                     if (app.rec == 1u && !play.playing) {   /* REC was waiting: the loop starts with this key */
                         uint32_t lock;
@@ -1572,12 +1584,12 @@ static void app_input(void)
                         hal_unlock(lock);
                         app.rec_open = 0;
                     }
-                    app_record(KEY_LOWEST + k);
+                    app_record(KEY_LOWEST + k, in.vel[k] ? in.vel[k] : 100u);
                 }
             }
         } else if (!(in.keys & bit) && (app.keys & bit)) {
             if (!app.key_live[k])
-                play_arp_key(KEY_LOWEST + k, 0);
+                play_arp_key(KEY_LOWEST + k, 0, 0);
             else
                 syn_note(app.key_note[k], 0);
         }
@@ -2075,18 +2087,18 @@ static void draw_seq(void)
             uint32_t u = i * 65536u / len;
             seq_at(t, u, &x, &y);
             if (!picked) {
-                if (st->n && !step_off(st))
+                if (step_n(st) && !step_off(st))
                     g_disc(x, y, 2, muted ? C_DARK : C_GREY);
             } else if (step_off(st)) {
                 g_disc(x, y, 4, C_BLACK);
                 g_circle(x, y, 3, C_DARK);
-            } else if (st->n) {           /* a note, and how long it lasts on the way to the next step (GATE, white) */
+            } else if (step_n(st)) {      /* a note, and how long it lasts on the way to the next step (GATE, white) */
                 /* ... of as many steps as it lasts; the track's next note ends it at the latest */
                 uint32_t k, l = step_len(st), room, reach, segs;
                 int32_t gx = x, gy = y, hx, hy;
                 for (room = 1; room < l; room++) {
                     const seq_step_t *nx = seq_step(t, (i + room) % len);
-                    if (nx->n && !step_off(nx))
+                    if (step_n(nx) && !step_off(nx))
                         break;
                 }
                 reach = 65536u / len * l * play.seq_gate / 100u;
@@ -2101,7 +2113,7 @@ static void draw_seq(void)
                     gx = hx;
                     gy = hy;
                 }
-                g_disc(x, y, (small ? 2 : 3) + (st->n > 1u), muted ? C_GREY : C_WHITE);
+                g_disc(x, y, (small ? 2 : 3) + (step_n(st) > 1u), muted ? C_GREY : C_WHITE);
             } else if (!small || !(i & 3u)) {
                 g_disc(x, y, 1, C_GREY);
             }
@@ -2622,7 +2634,7 @@ static uint32_t seq_holds(void)
     has = 0;
     for (t = 0; t < SEQ_TRACKS && !has; t++)
         for (i = 0; i < play.pat[t].len && !has; i++)
-            has = seq_step(t, i)->n != 0u;
+            has = step_n(seq_step(t, i)) != 0u;
     return has;
 }
 
@@ -2651,7 +2663,7 @@ static uint32_t app_unsaved(void)
     else if (!is)
         for (t = 0; t < SEQ_TRACKS && !is; t++)
             for (f = 0; f < SEQ_MORE && !is; f++)
-                is = play.more[t][f].n != 0u;
+                is = step_n(&play.more[t][f]) != 0u;
     return is;
 }
 
@@ -2670,7 +2682,7 @@ static void app_leds(void)
 {
     uint32_t b = 1u << PAGES[app.page].button, k = app.keys, i;
     uint32_t mid_b = 0, mid_k = 0, breath_b = 0, t;
-    /* a glow on every button but PLAY and REC (whose red would say something), to find them in the dark */
+    /* a glow on every key and every button but PLAY and REC (whose red would say something), to find them in the dark */
     const uint32_t glow_b = ((1u << NB) - 1u) & ~(1u << B_PLAY | 1u << B_REC);
     for (i = 0; i < FX_N; i++)            /* FX: lit as long as any effect is on, whatever the page */
         if (fx.on[i])
@@ -2738,21 +2750,21 @@ static void app_leds(void)
                                                   * note the picked track has */
         static uint32_t at, all;
         const seq_step_t *st = seq_step(play.pattern, app.cursor);
-        for (i = 0; i < st->n && i < 4u && !step_off(st); i++)
+        for (i = 0; i < step_n(st) && i < 4u && !step_off(st); i++)
             k |= key_light(st->note[i]);
         if (!at || hal_ms() - at > 200u) {
             at = hal_ms() | 1u;
             all = 0;
             for (t = 0; t < play.pat[play.pattern % SEQ_TRACKS].len; t++) {
                 st = seq_step(play.pattern, t);
-                for (i = 0; i < st->n && i < 4u && !step_off(st); i++)
+                for (i = 0; i < step_n(st) && i < 4u && !step_off(st); i++)
                     all |= key_light(st->note[i]);
             }
         }
         mid_k |= all;
     }
     hal_leds(b, k);
-    hal_leds_more(mid_b, mid_k & ~k, glow_b, 0, breath_b & ~b);
+    hal_leds_more(mid_b, mid_k & ~k, glow_b, (1u << NKEYS) - 1u, breath_b & ~b);   /* (the keys glow too) */
 }
 
 /* the processor running short (the audio above 85 % of its time): a note fewer may sound, and one more a

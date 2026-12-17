@@ -20,6 +20,7 @@ static void *memmove(void *d, const void *s, unsigned n)
 #include <string.h>
 #endif
 #include "hal.h"
+#include "touch.c"
 #include "tables.h"                       /* build/gen: SINE and the FM core's tables (third_party/felucca tools) */
 #define FELUCCA_CPU2 1                    /* the FM core's two buses on the stack: each core its own (src/synth.c syn_part) */
 #include "../third_party/felucca/src/fm6_core.c"

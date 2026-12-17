@@ -5,7 +5,7 @@
 #define HAL_H
 #include <stdint.h>
 
-#define ORRERY_VERSION "1.0.1"              /* shown under the name at start-up */
+#define ORRERY_VERSION "1.0.2"              /* shown under the name at start-up */
 #define SCR_W 240
 #define SCR_H 240
 #define AUDIO_FS 44100
@@ -24,6 +24,7 @@ typedef struct {
     uint32_t master;                      /* the MASTER pot, 0..1023 */
     uint32_t battery;                     /* 0 (nearly empty) .. 3 (full) */
     uint32_t usb_power;                   /* 1: a computer is connected and powers it */
+    uint8_t vel[NKEYS];                   /* how hard key k was struck (1..127), on the call that first says it is down */
 } hal_input_t;
 
 /* provided by the backend */

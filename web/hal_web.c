@@ -14,7 +14,11 @@ static uint32_t web_draws;
 
 static void hal_input(hal_input_t *in)
 {
+    uint32_t k;
     *in = web_in;
+    for (k = 0; k < NKEYS; k++)
+        if (!in->vel[k])
+            in->vel[k] = 100;             /* (the page's keys have no strength of their own; MIDI's have) */
     memset(web_in.enc, 0, sizeof web_in.enc);
 }
 static uint32_t hal_ms(void) { return web_now; }
@@ -123,6 +127,13 @@ EXPORT void web_boot(void)
     }
 }
 EXPORT void web_buttons(uint32_t labels) { web_in.buttons = labels & ((1u << NB) - 1u); }
+EXPORT void web_key_vel(uint32_t k, uint32_t vel) { if (k < NKEYS) web_in.vel[k] = (uint8_t)(vel > 127u ? 127u : vel); }   /* how hard key k is struck from now on (0: 100) */
+EXPORT void web_test_touch(uint32_t k, uint32_t v, uint32_t how) { if (how == 2u) touch_probe(k, v & 1023u, v >> 10); else touch_sample(k, v, how); }   /* a reading: 0 plain, 1 driven, 2 the top row's (bit 10: pressed) */
+EXPORT void web_test_touch_init(void) { touch_init(); }
+EXPORT uint32_t web_test_touch_drive(uint32_t k) { return (uint32_t)touch_drive(k); }
+EXPORT uint32_t web_test_strength(uint32_t k, uint32_t late) { return touch_strength(k, (int)late); }
+EXPORT void web_test_touch_forget(uint32_t k) { touch_forget(k); }
+EXPORT uint32_t web_test_step_vel(uint32_t i) { return step_vel(seq_step(play.pattern, i)); }
 EXPORT void web_keys(uint32_t mask) { web_in.keys = mask & ((1u << NKEYS) - 1u); }
 EXPORT void web_enc(uint32_t role, int32_t n) { if (role < NE) web_in.enc[role] += n; }
 EXPORT void web_master(uint32_t v) { web_in.master = v > 1023u ? 1023u : v; }
@@ -175,7 +186,7 @@ EXPORT uint32_t web_test_fx(uint32_t i, uint32_t k) { return store.sound[i % NSL
 EXPORT uint32_t web_test_name(uint32_t i, uint32_t k) { return store.sound[i % NSLOTS].patch[FP_NAME + k % 10u]; }
 /* place i's TONE (as kept), or -128 for an empty place */
 EXPORT int32_t web_test_tone(uint32_t i) { return store.sound[i % NSLOTS].used ? store.sound[i % NSLOTS].tone : -128; }
-EXPORT uint32_t web_test_step(uint32_t i) { return seq_step(play.pattern, i)->n; }
+EXPORT uint32_t web_test_step(uint32_t i) { return step_n(seq_step(play.pattern, i)); }
 /* how many steps the picked track's step i lasts; how many notes track t is sounding now */
 EXPORT uint32_t web_test_step_len(uint32_t i) { return step_len(seq_step(play.pattern, i)); }
 EXPORT uint32_t web_test_sounding(uint32_t t) { return play.nsound[t % SEQ_TRACKS]; }

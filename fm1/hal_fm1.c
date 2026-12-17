@@ -23,13 +23,29 @@
 #define RING_PUBLISH() __asm__ volatile("" ::: "memory")
 #define FM1_CPU1 1                        /* the second core is built in (felucca-bsp chip/fm1_cpu1.h): src/synth.c hands it tracks */
 #define FM1_CPU1_FALLBACK 1               /* a misread, a fault or a late job on it: it is retired, one core until power-off */
-#define ORRERY_BUILD 0x01000100u          /* a number of this build: a bar on the second core set by another build is lifted */
+#define ORRERY_BUILD 0x01000200u          /* a number of this build: a bar on the second core set by another build is lifted */
 #include "fm1_time.h"
 #include "fm1_sys.h"
 #include "fm1_irq.h"
 #include "fm1_guard.h"
 #include "fm1_cpu1.h"
 #include "fm1_timer.h"
+/* how hard the keys are struck (src/touch.c), by key 0 .. 26: the scan hands it each reading of the two rows that
+ * have a converter, asks whether to read a key driven, probes the top row through its LED line, and leaves a held
+ * key's column dark while it is read (a lit LED lifts the reading). As fm1-base's device/unity.c */
+static void touch_sample(uint32_t k, uint32_t v, uint32_t driven);
+static void touch_probe(uint32_t k, uint32_t v, uint32_t pressed);
+static int touch_drive(uint32_t k), touch_is_down(uint32_t k);
+static uint32_t touch_strength(uint32_t k, int late);
+static void touch_forget(uint32_t k);
+static void touch_note(uint32_t k, uint32_t vel, uint32_t ms);
+#define KEY_AT(col, rowbit) ((uint32_t)FM1_KEYMAP[rowbit][col] - 14u)
+#define FM1_INPUT_ANALOG(col, rowbit, v, driven) \
+    (FM1_KEYMAP[rowbit][col] >= 14 ? touch_sample(KEY_AT(col, rowbit), (v), (driven)) : (void)0)
+#define FM1_INPUT_DRIVE(col, rowbit) (FM1_KEYMAP[rowbit][col] >= 14 && touch_drive(KEY_AT(col, rowbit)))
+#define FM1_INPUT_PROBE(col, rowbit, v, pressed) \
+    (FM1_KEYMAP[rowbit][col] >= 14 ? touch_probe(KEY_AT(col, rowbit), (v), (pressed)) : (void)0)
+#define FM1_INPUT_LED_OK(col, rowbit) (FM1_KEYMAP[rowbit][col] < 14 || !touch_is_down(KEY_AT(col, rowbit)))
 #include "fm1_input.h"
 #include "fm1_audio.h"
 #include "fm1_adc.h"
@@ -167,10 +183,72 @@ static void batt_update(int32_t raw)
     while (batt_level > 0u && batt_raw < T[batt_level - 1u] - 4)
         batt_level--;
 }
+/* While the scan reads the keys the converter is its own: MASTER comes round with it (fm1_an.master); for the
+ * battery it pauses, four times a second, for the one conversion */
+static void keys_read(int on)
+{
+    uint32_t t0;
+    if (on) {
+        int32_t a = fm1_an.con ? -1 : fm1_adc_read(FM1_ADC_MASTER);
+        if (a >= 0)
+            fm1_an.master = (uint16_t)a;
+        fm1_an.drive = fm1_an.probe = 1;
+        fm1_an.con = (uint16_t)FM1_ADC_CON(7, 2);
+        return;
+    }
+    fm1_an.con = 0;                       /* (none is started now; the one under way is taken at the next tick) */
+    for (t0 = fm1_ticks(); fm1_an.pend && fm1_ticks() - t0 < 1000u * FM1_TICKS_PER_US;)
+        ;
+}
+static int32_t adc_master(void) { return fm1_an.con ? (int32_t)fm1_an.master : fm1_adc_read(FM1_ADC_MASTER); }
+static int32_t adc_batt(uint32_t now)
+{
+    static uint32_t last;
+    int32_t b;
+    if (now - last < 250u)
+        return -1;
+    last = now;
+    keys_read(0);
+    b = fm1_adc_read(FM1_ADC_BATT);
+    keys_read(1);
+    return b;
+}
+
+/* the keys down, and how hard the new ones were struck. The contact closes before the strength is known (the pill
+ * is still landing): a new key waits for it here, TOUCH_WAIT at most, so the note starts once, as hard as it was
+ * struck. The sound and the scan go on meanwhile (interrupts) */
+#define TOUCH_WAIT (16000u * FM1_TICKS_PER_US)   /* (a press that lands in time takes half of it at most) */
+static void input_keys(hal_input_t *in)
+{
+    static uint32_t said;                 /* the keys down at the last call */
+    const uint32_t all = (1u << NKEYS) - 1u;
+    uint32_t keys = fm1_in.notes & all, fresh = keys & ~said, t0 = fm1_ticks(), k, open;
+    for (k = 0; k < NKEYS; k++) {
+        in->vel[k] = 0;
+        if (!((keys >> k) & 1u) && ((said >> k) & 1u))
+            touch_forget(k);
+    }
+    for (open = fresh; open && fm1_an.con && fm1_ticks() - t0 < TOUCH_WAIT;) {
+        uint32_t more = fm1_in.notes & all & ~said & ~fresh;   /* (the rest of a chord, landing meanwhile) */
+        fresh |= more;
+        open |= more;
+        for (k = 0; k < NKEYS; k++)
+            if (((open >> k) & 1u) && (in->vel[k] = (uint8_t)touch_strength(k, 0)) != 0u)
+                open &= ~(1u << k);
+    }
+    for (k = 0; k < NKEYS; k++)
+        if ((open >> k) & 1u)
+            in->vel[k] = (uint8_t)touch_strength(k, 1);
+    for (k = 0; k < NKEYS; k++)
+        if ((fresh >> k) & 1u)
+            touch_note(k, in->vel[k], (fm1_ticks() - t0) / (1000u * FM1_TICKS_PER_US));
+    in->keys = said = keys | fresh;
+}
+
 static void hal_input(hal_input_t *in)
 {
     uint32_t i, raw = fm1_in.buttons;
-    in->keys = fm1_in.notes & ((1u << NKEYS) - 1u);
+    input_keys(in);
     in->buttons = 0;
     for (i = 0; i < NB; i++)
         in->buttons |= ((raw >> BTN_ID[i]) & 1u) << i;
@@ -465,6 +543,8 @@ static void app_main(void)
         fm1_cpu1_start();
     audio_start();
     usb_start();
+    touch_init();
+    keys_read(1);                         /* from the first tick on */
     fm1_timer5_start(isr_timer5, 4);
     fm1_guard_lock_top();
     fm1_irq_enable_all();
@@ -487,9 +567,11 @@ static void app_main(void)
         if (usb.ota_req) {                /* and its update: commits and resets, or comes back */
             usb.ota_req = 0;
             if (flash_ok) {
+                keys_read(0);
                 fm1_audio_stop();
                 ota_session();
                 audio_start();
+                keys_read(1);
             }
             lcd_fill_rows(0, SCR_H, 0);
         }
@@ -504,11 +586,11 @@ static void app_main(void)
             to_uboot();
         midi_poll();
         if (now - last_adc >= 40u) {
-            int32_t a = fm1_adc_read(FM1_ADC_MASTER);
+            int32_t a = adc_master();
             last_adc = now;
             if (a >= 0)
                 master_knob += (a * 16 - master_knob) / 4;
-            batt_update(fm1_adc_read(FM1_ADC_BATT));
+            batt_update(adc_batt(now));
         }
         if (now - last_tick >= 15u) {
             last_tick = now;

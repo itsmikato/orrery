@@ -24,7 +24,13 @@ enum { AM_ORDER, AM_UP, AM_DOWN, AM_INCL, AM_EXCL, AM_RANDOM, AM_REPEAT, AM_COUN
 /* a step: n notes. off: bit 0, the step is silenced; the bits above it, how many steps its notes last, less one
  * (0: one step, as every note was once; STEP_LONG at most, so the byte stays under 128 for the messages) */
 typedef struct { uint8_t n, off, note[4]; } seq_step_t;
+/* n: its lower three bits. Above them how hard the step was struck, in fifteenths (0: 100, as every note was once; at
+ * most 15, so this byte stays under 128 too) */
 #define STEP_LONG 64u
+#define step_n(st) ((st)->n & 7u)
+#define step_vel(st) ((st)->n >> 3 ? ((uint32_t)(st)->n >> 3) * 8u + 7u : 100u)
+#define step_level(vel) ((vel) == 100u ? 0u : (vel) < 12u ? 1u : (vel) > 127u ? 15u : ((vel) - 3u) / 8u)
+#define step_clean(n) ((uint8_t)(((n) & 7u) > 4u ? ((n) & 0x78u) | 4u : (n) & 127u))
 #define step_off(st) ((st)->off & 1u)
 #define step_len(st) (((uint32_t)(st)->off >> 1) + 1u)
 typedef struct { seq_step_t step[SEQ_STEPS]; uint8_t len; } seq_pattern_t;
@@ -47,6 +53,7 @@ static struct {
                                            * OCT- / OCT+ and TRANSP move what is already playing */
     /* the arpeggiator's notes, in the order pressed: the keys held down or, with HOLD, the notes collected */
     uint8_t key[ARP_KEYS], nkeys;
+    uint8_t kvel[ARP_KEYS];               /* ... and how hard each was struck */
     /* running */
     uint32_t pos_q8, len_q8;              /* samples into the step, the step's length */
     uint32_t step;                        /* steps played since the start (the arpeggiator's) */
@@ -156,7 +163,7 @@ static void play_restart(void)
 }
 
 /* the arpeggiator's note for its n-th step: the keys in the mode's order, over the octaves */
-static uint32_t arp_note(uint32_t n, uint32_t *place)
+static uint32_t arp_note(uint32_t n, uint32_t *place, uint32_t *vel)
 {
     uint8_t k[ARP_KEYS];
     uint32_t nk = play.nkeys, i, j, total, at, cyc;
@@ -179,6 +186,10 @@ static uint32_t arp_note(uint32_t n, uint32_t *place)
     }
     *place = at;
     i = (uint32_t)k[at % nk] + 12u * (at / nk);
+    *vel = 100;                           /* as hard as its key was struck */
+    for (j = 0; j < nk; j++)
+        if (play.key[j] == k[at % nk] && play.kvel[j])
+            *vel = play.kvel[j];
     return i > 127u ? 127u : i;
 }
 
@@ -201,17 +212,17 @@ static void play_block(void)
     beat_q8 = AUDIO_FS * 60u * 256u / play.tempo;
     if (play.mode == PM_ARP) {
         if (play.pos_q8 >= play.len_q8) { /* a step starts */
-            uint32_t place;
+            uint32_t place, vel;
             play.pos_q8 -= play.len_q8;
             play_release_track(0);
             pair = 2u * beat_q8 * RATE_NUM[play.arp_rate % 6u] / RATE_DEN[play.arp_rate % 6u];
             on = pair * play.swing / 100u;    /* SWING: the first of two steps the longer */
             play.len_q8 = play.step & 1u ? pair - on : on;
-            play.sounding[0][0] = play_shifted(arp_note(play.step, &place));
+            play.sounding[0][0] = play_shifted(arp_note(play.step, &place, &vel));
             play.nsound[0] = 1;
             play.spart[0] = 0;
             play.now = (uint8_t)place;
-            syn_event(play.sounding[0][0], 100);
+            syn_event(play.sounding[0][0], vel);
             play.step++;
             play.gate_done = 0;
         }
@@ -245,7 +256,7 @@ static void play_block(void)
                 if (play.tskip[t] == s + 1u) {
                     play.tskip[t] = 0;    /* (played by hand a moment ago: it is sounding under the keys) */
                     play_release_track(t);
-                } else if (st->n && !step_off(st) && !((play.mute >> t) & 1u)) {
+                } else if (step_n(st) && !step_off(st) && !((play.mute >> t) & 1u)) {
                     /* its notes: what the track was sounding ends here. They last their steps' time (two steps:
                      * a pair, whatever SWING makes of each), of that GATE's share */
                     uint32_t l = step_len(st), time = l / 2u * pair + (l & 1u ? (s & 1u ? pair - on : on) : 0u);
@@ -255,14 +266,14 @@ static void play_block(void)
                     play.tleft[t] = time / 100u * play.seq_gate;
                     if (!play.tleft[t])
                         play.tleft[t] = 1;
-                    for (i = 0; i < st->n && i < 4u; i++) {
+                    for (i = 0; i < step_n(st) && i < 4u; i++) {
                         play.sounding[t][i] = play_shifted(st->note[i]);
                         if (part)
-                            syn_event_part(part, play.sounding[t][i], 100);
+                            syn_event_part(part, play.sounding[t][i], step_vel(st));
                         else
-                            syn_event(play.sounding[t][i], 100);
+                            syn_event(play.sounding[t][i], step_vel(st));
                     }
-                    play.nsound[t] = (uint8_t)(st->n > 4u ? 4u : st->n);
+                    play.nsound[t] = (uint8_t)(step_n(st) > 4u ? 4u : step_n(st));
                 }
                 play.tstep[t] = s + 1u;
             }
@@ -320,20 +331,24 @@ static uint32_t seq_held_steps(uint32_t t, uint32_t from)
 /* the main loop: a key (note) down or up while the arpeggiator is on. Without HOLD the notes are the keys
  * held. With HOLD the keys collect: a key pressed adds its note at the end, pressed again takes it out, and
  * letting go does nothing */
-static void play_arp_key(uint32_t note, int down)
+static void play_arp_key(uint32_t note, uint32_t vel, int down)
 {
     uint32_t s = hal_lock(), i, k = 0;
     int in = 0;
     for (i = 0; i < play.nkeys; i++)
         in |= play.key[i] == note;
     if (down && !in) {                    /* a new note: at the end */
-        if (play.nkeys < ARP_KEYS)
+        if (play.nkeys < ARP_KEYS) {
+            play.kvel[play.nkeys] = (uint8_t)vel;
             play.key[play.nkeys++] = (uint8_t)note;
+        }
     } else if (play.hold ? down : !down) {   /* HOLD: a key pressed again takes its note out; else: the key let go */
         /* (LOOP never comes here: its keys play, app.c) */
         for (i = 0; i < play.nkeys; i++)
-            if (play.key[i] != note)
+            if (play.key[i] != note) {
+                play.kvel[k] = play.kvel[i];
                 play.key[k++] = play.key[i];
+            }
         play.nkeys = (uint8_t)k;
     }
     hal_unlock(s);

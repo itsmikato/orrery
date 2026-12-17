@@ -15,6 +15,7 @@ typedef struct {
     uint8_t note, held;
     uint8_t part;                         /* whose patch it sounds with: 0 the keys', 1.. a track's */
     uint32_t born;
+    uint8_t vel;                          /* how hard it was struck (for MIDI out, when a held note moves) */
     int32_t pitch;                        /* where the note's pitch is now: 1/16 semitone, Q8 (GLIDE moves it to the note) */
     int32_t rel_from[6];                  /* each envelope's level when the key was let go (for the screen) */
 } syn_voice_t;
@@ -37,6 +38,7 @@ static struct {
     uint8_t glide;                        /* 0 off .. 99: the time a new note takes to arrive from the one before */
     int8_t tune;                          /* cents, -50 .. 50 */
     int32_t last_pitch;                   /* the pitch the newest note is heading for (the next one starts there) */
+    uint8_t mono_vel[8];                  /* ... and how hard each was struck */
     uint8_t mono[8], mono_n;              /* GLIDE on: one note at a time; the keys held, the newest last */
     /* for the screen */
     int16_t scope[SCOPE_N];
@@ -203,7 +205,7 @@ static void syn_move(uint32_t from, uint32_t to)
             syn.v[i].pitch += ((int32_t)to - (int32_t)from) * 16 * 256;
             syn.v[i].note = (uint8_t)to;
             hal_midi_out(0x80u, from & 127u, 0);   /* (outside, the old note ends and the new one starts) */
-            hal_midi_out(0x90u, to & 127u, 100);
+            hal_midi_out(0x90u, to & 127u, syn.v[i].vel);
         }
     for (i = 0; i < syn.mono_n; i++)
         if (syn.mono[i] == from)
@@ -236,14 +238,19 @@ static int syn_mono(uint32_t note, uint32_t vel)
         return 0;
     }
     for (i = 0; i < syn.mono_n; i++)      /* out of the stack; a key down goes on its top */
-        if (syn.mono[i] != note)
+        if (syn.mono[i] != note) {
+            syn.mono_vel[k] = syn.mono_vel[i];
             syn.mono[k++] = syn.mono[i];
+        }
     if (vel && k == 8u) {
         memmove(syn.mono, syn.mono + 1, 7);
+        memmove(syn.mono_vel, syn.mono_vel + 1, 7);
         k = 7;
     }
-    if (vel)
+    if (vel) {
+        syn.mono_vel[k] = (uint8_t)vel;
         syn.mono[k++] = (uint8_t)note;
+    }
     syn.mono_n = (uint8_t)k;
     if (vel) {
         return 0;                         /* (the caller starts it, in the voice that sounds) */
@@ -253,7 +260,7 @@ static int syn_mono(uint32_t note, uint32_t vel)
     if (k) {                              /* back to the key still held */
         uint8_t back = syn.mono[k - 1u];
         syn.mono_n = (uint8_t)(k - 1u);
-        syn_play(back, 100);
+        syn_play(back, syn.mono_vel[k - 1u]);   /* (as hard as it was struck) */
         return 1;
     }
     return 0;                             /* the last key: an ordinary release */
@@ -309,6 +316,7 @@ static void syn_play_part(uint32_t part, uint32_t note, uint32_t vel)
         syn.last_pitch = (int32_t)note * 16 * 256;
     v->held = 1;
     v->born = ++syn.clock;
+    v->vel = (uint8_t)vel;
 }
 static void syn_play(uint32_t note, uint32_t vel) { syn_play_part(0, note, vel); }
 

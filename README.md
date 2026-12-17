@@ -6,7 +6,7 @@ The messages a computer sends it still begin with `orb`, and a backup from then 
 A small custom firmware for the M-VAVE FM-1: one six-operator FM sound, a page a button, four values in the
 colours of KNOB 1..4 over one picture. Unofficial; not affiliated with M-VAVE or Teenage Engineering.
 
-Status: version 1.0.1 (1.0 was released 2026-11-30; the packages are on the releases page). Everything runs in the browser
+Status: version 1.0.2 (1.0 was released 2026-11-30; the packages are on the releases page). Everything runs in the browser
 emulator and is covered by `tests/smoke.mjs`. On hardware it runs on one FM-1 (the first flash part, JEDEC
 856014): screen, sound, panel, LEDs, saving, and loading sounds from a computer as its owner saw them; installed
 from the official V15 and from Felucca, and left again for V15. The code takes the newer flash part (B36014)
@@ -56,8 +56,11 @@ its own MIX says. SAVE held on the SEQ
 page stores the tracks with their sounds and the settings (the sound in the hands as it is, edits and
 effects too), and no sound to a place; on the other pages SAVE
 stores the sound, and the tracks with it. Nothing is stored by itself: what was recorded since is gone when the
-instrument is switched off. The keys play at one strength, as the stock
-firmware's do (the hardware has no velocity sensors); notes over USB-MIDI are played with their velocity.
+instrument is switched off. The keys feel how hard they are struck: harder is
+louder and, as far as a sound's operators listen to it, brighter. (There are no velocity sensors; the strength is
+read from the resistance of the carbon pill under each key, `src/touch.c`. The seven top keys are read more
+coarsely.) The looper keeps it step by step, the arpeggiator note by note, and it goes out over USB-MIDI as the
+notes' velocity; notes coming in are played with theirs.
 
 Over USB-MIDI a program change picks a sound, on any channel: programs 0..127 are the places 1..128. Bank select
 (CC 0 or CC 32) at 1 before it reaches the places 129..256, both at 0 go back; the bank is kept until the
@@ -162,6 +165,7 @@ on that unit. Install with felucca-bsp's `tools/fm1_install.py build/fm1/orrery.
 
 ## Licence
 
-GPL-3.0-only (`LICENSE`); `fm1/hal_fm1.c` and `fm1/app.ld` are MPL-2.0 (they follow felucca-bsp's example).
+GPL-3.0-only (`LICENSE`); `fm1/hal_fm1.c` and `fm1/app.ld` are MPL-2.0 (they follow felucca-bsp's example), and so
+is `src/touch.c` (how hard a key is struck: after Charles Vestal's fm1-base, from Velo, MONK-1 and CTL-1).
 Third-party parts keep their own licences: see `third_party/licenses/`,
 `assets/OFL-SpaceMono.txt` (Space Mono).

@@ -1423,4 +1423,84 @@ B.SAVE = 7;
   let differ = -1; for (let k = 0; k < one.out.length && differ < 0; k++) if (one.out[k] !== two.out[k]) differ = k;
   assert.equal(differ, -1, "the same to the sample with one core and with two");
 }
+
+// ---- how hard a key is struck (src/touch.c): the readings of a press, as the FM-1's scan hands them over
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
+  const fresh = async () => { const e = (await WebAssembly.instantiate(wasm, {})).instance.exports; e._initialize?.(); return e; };
+  const ex = await fresh(), PLAIN = 0, DRIVEN = 1, TOP = 2;
+  ex.web_test_touch_init();
+  // a press of key k that lands at driven reading d: every other reading driven, when it asks for it
+  const press = (k, d, n = 6) => { let v = 0; for (let i = 0; i < n && !v; i++) { ex.web_test_touch(k, 300, PLAIN); if (ex.web_test_touch_drive(k)) ex.web_test_touch(k, d, DRIVEN); v = ex.web_test_strength(k, 0); } return v; };
+  const up = (k) => { for (let i = 0; i < 4; i++) ex.web_test_touch(k, 1023, PLAIN); ex.web_test_touch_forget(k); };
+  assert.equal(ex.web_test_strength(3, 0), 100, "keys that have not read yet play as they always did, at once");
+  for (const k of [2, 9]) {                                 // a unit whose keys read on another scale
+    for (let i = 0; i < 8; i++) { ex.web_test_touch(k, 300, PLAIN); ex.web_test_touch(k, 930, DRIVEN); }
+    assert.ok(ex.web_test_strength(k, 0) === 100 && ex.web_test_strength(k, 1) === 100, "never inside the scale: 100, with no wait");
+    up(k);
+  }
+  for (let i = 0; i < 20; i++) ex.web_test_touch(21, 200, TOP);
+  for (let i = 0; i < 6; i++) ex.web_test_touch(21, 204 | 1024, TOP);
+  assert.equal(ex.web_test_strength(21, 0), 100, "the top keys too: the line's noise is no reading");
+  assert.ok(press(3, 650) < 127 && press(3, 650) !== 100, "one press inside the scale: from now on they are read"); up(3);
+  assert.equal(ex.web_test_strength(3, 0), 0, "and the next press is waited for");
+  const at = [530, 560, 600, 650, 720, 800, 890].map((d) => { const v = press(3, d); up(3); return v; });
+  assert.equal(at[0], 127, "the hardest landing is 127");
+  assert.ok(at.every((v, i) => v >= 24 && (!i || v < at[i - 1])), "softer landings are softer: " + at);
+  ex.web_test_touch(4, 300, PLAIN); ex.web_test_touch(4, 800, DRIVEN);
+  assert.equal(ex.web_test_strength(4, 0), 0, "one reading is not enough: it may have caught the key still falling");
+  ex.web_test_touch(4, 300, PLAIN); ex.web_test_touch(4, 560, DRIVEN);
+  const caught = ex.web_test_strength(4, 0);
+  assert.equal(caught, at[1], "the lower reading counts");
+  for (let i = 0; i < 5; i++) { ex.web_test_touch(4, 250, PLAIN); ex.web_test_touch(4, 531, DRIVEN); }
+  assert.equal(ex.web_test_strength(4, 0), caught, "leaning on a held key does not change how it was struck");
+  up(4); assert.equal(ex.web_test_strength(4, 0), 0, "let go: the next press is read anew");
+  // a bounce: open for one reading is not a new press; a light touch that never sits is no strength yet
+  press(5, 600); ex.web_test_touch(5, 1023, PLAIN); ex.web_test_touch(5, 300, PLAIN);
+  assert.ok(ex.web_test_strength(5, 0) > 0, "one open reading is a bounce");
+  ex.web_test_touch(6, 850, PLAIN); ex.web_test_touch(6, 1000, DRIVEN); ex.web_test_touch(6, 700, PLAIN); ex.web_test_touch(6, 990, DRIVEN);
+  assert.equal(ex.web_test_strength(6, 0), 0, "a key not seated yet: wait");
+  const lightest = ex.web_test_strength(6, 1);
+  assert.equal(lightest, 24, "waited long enough: as light as can be, and still to be heard");
+  ex.web_test_touch(7, 300, PLAIN); ex.web_test_touch(7, 1010, DRIVEN); ex.web_test_touch(7, 300, PLAIN); ex.web_test_touch(7, 950, DRIVEN);
+  assert.equal(ex.web_test_strength(7, 0), 0, "two readings of a key that barely touches: it may be landing yet");
+  ex.web_test_touch(7, 300, PLAIN); ex.web_test_touch(7, 600, DRIVEN);
+  assert.equal(ex.web_test_strength(7, 0), at[2], "and there it is");
+  // the seven top keys: how far the line rises above its rest
+  const top = (k, rise) => { for (let i = 0; i < 20; i++) ex.web_test_touch(k, 200, TOP); ex.web_test_touch_forget(k); for (let i = 0; i < 3; i++) ex.web_test_touch(k, (200 + rise) | 1024, TOP); return ex.web_test_strength(k, 0); };
+  const t = [20, 27, 34, 40, 43].map((r) => top(22, r));
+  assert.ok(t.every((v, i) => v > 1 && (!i || v > t[i - 1])) && t[4] === 127, "the top keys, light to firm: " + t);
+  ex.web_test_touch_forget(25);
+  assert.equal(ex.web_test_strength(25, 1), 100, "a top key with no reading: 100");
+  console.log("strength of a press, light to hard: " + [...at].reverse().join(" ") + "; top keys: " + t.join(" "));
+}
+{ // ... and what it does: the sound, the looper, the arpeggiator
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
+  const fresh = async () => { const e = (await WebAssembly.instantiate(wasm, {})).instance.exports; e._initialize?.(); return e; };
+  const SEQ = 9, ARP = 8, REC = 11;
+  const start = async () => { const e = await fresh(); e.web_boot(); e.web_test_still(1); for (let k = 0; k < 900; k++) e.web_render(128); return e; };
+  const tools = (e) => { const loud = (n) => { let m = 0; for (let k = 0; k < n; k++) { e.web_render(128); for (const x of new Float32Array(e.memory.buffer, e.web_out_l(), 128)) m = Math.max(m, Math.abs(x)); } return m; };
+    const tap = (b) => { e.web_buttons(1 << b); loud(30); e.web_buttons(0); loud(30); };
+    const key = (k, v, n = 30) => { e.web_key_vel(k, v); e.web_keys(1 << k); const m = loud(n); e.web_keys(0); loud(n); return m; };
+    return { loud, tap, key }; };
+  const sent = (e) => e.web_test_midi_last() >>> 0;
+  const heard = [];
+  for (const v of [30, 70, 100, 127]) { const e = await start(); heard.push(tools(e).key(7, v, 120)); }
+  assert.ok(heard[0] < heard[1] && heard[1] < heard[2] && heard[2] <= heard[3], "struck harder, louder: " + heard.map((x) => x.toFixed(3)));
+  const plain = await start(), p = tools(plain); plain.web_keys(1 << 7); const was = p.loud(120);
+  assert.equal(was, heard[2], "no strength given: 100, as before");
+  const e = await start(), a = tools(e);                     // recorded step by step: each step keeps its strength
+  a.tap(SEQ); a.tap(REC); a.tap(REC);
+  for (const v of [20, 63, 100, 127]) a.key(5, v);
+  assert.deepEqual([0, 1, 2, 3].map((i) => e.web_test_step(i)), [1, 1, 1, 1], "four steps");
+  const kept = [0, 1, 2, 3].map((i) => e.web_test_step_vel(i));
+  assert.ok([20, 63, 100, 127].every((v, i) => Math.abs(v - kept[i]) <= 5), "the steps keep how hard they were struck: " + kept);
+  e.web_key_vel(0, 40); e.web_key_vel(4, 110); e.web_keys(1); a.loud(20); e.web_keys(1 | 1 << 4); a.loud(20); e.web_keys(0); a.loud(20);
+  assert.ok(e.web_test_step(4) === 2 && Math.abs(e.web_test_step_vel(4) - 110) <= 5, "a chord: its hardest key's");
+  const g = await start(), q = tools(g);                     // the arpeggiator: every note as hard as its key
+  q.tap(ARP); g.web_key_vel(2, 33); g.web_key_vel(9, 120); g.web_keys(1 << 2 | 1 << 9);
+  const seen = new Map();
+  for (let k = 0; k < 600; k++) { g.web_render(128); const m = sent(g); if ((m >> 16 & 0xF0) === 0x90 && (m & 127)) seen.set(m >> 8 & 127, m & 127); }
+  assert.deepEqual([...seen.entries()].sort((x, y) => x[0] - y[0]), [[55, 33], [62, 120]], "the arpeggiator plays each note as hard as its key was struck");
+}
 console.log("ok");

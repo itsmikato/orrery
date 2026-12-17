@@ -1,0 +1,45 @@
+# Builds the browser firmware and runs the smoke test on every push and pull request:
+# boots it, checks silence, plays chords on factory voices, and checks sound, screen, saving,
+# arpeggiator and sequencer (tests/smoke.mjs). The device build (build_fm1.sh) needs the JieLi
+# toolchain in Docker and stays a manual step.
+name: Smoke test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # Pillow renders the screen font into a C header (tools/gen_font.py)
+      - name: Python with Pillow
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
+
+      # Emscripten compiles the firmware to WebAssembly (build_web.sh needs emcc)
+      - name: Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install latest
+          "$RUNNER_TEMP/emsdk/emsdk" activate latest
+
+      - name: Build for the browser
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          PYTHON="$RUNNER_TEMP/venv/bin/python" ./build_web.sh
+
+      - name: Smoke test
+        run: node tests/smoke.mjs
