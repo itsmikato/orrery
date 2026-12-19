@@ -10,6 +10,7 @@ run(1000);
 const driver = fs.readFileSync(new URL("../fm1/lcd_send.h", import.meta.url), "utf8");
 const width = Number(driver.match(/#define TILE_W (\d+)u/)[1]);
 const height = Number(driver.match(/#define TILE_H (\d+)u/)[1]);
+const gap = Number(driver.match(/#define LCD_GAP (\d+)u/)[1]);
 const raw = process.argv[2] === "--raw";
 let was = null;
 const frame = () => {
@@ -22,20 +23,17 @@ const frame = () => {
   }
   let bytes = 0, boxes = 0;
   for (let y = 0; was && y < 240; y += height) {
-    let open = false;
-    for (let x = 0; x < 240; x += width) {
+    let from = -1, end = 0;                    // as lcd_frame: a box runs on over up to LCD_GAP - 1 tiles that stayed
+    for (let t = 0; t <= 240 / width; t++) {
       let changed = false;
-      for (let j = 0; j < height && !changed; j++) {
-        const start = (y + j) * 120 + x / 2;
+      for (let j = 0; t < 240 / width && j < height && !changed; j++) {
+        const start = (y + j) * 120 + t * width / 2;
         for (let i = start; i < start + width / 2; i++) {
           if (f[i] !== was[i]) { changed = true; break; }
         }
       }
-      if (changed) {
-        bytes += width * height * 2;
-        if (!open) boxes++;
-      }
-      open = changed;
+      if (changed) { if (from < 0) from = t; end = t + 1; }
+      if (from >= 0 && (t === 240 / width || t + 1 - end >= gap)) { bytes += (end - from) * width * height * 2; boxes++; from = -1; }
     }
   }
   was = f;

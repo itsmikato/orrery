@@ -714,6 +714,155 @@ VERSIONS = 5
 
 # Every version rewires all seven voices. Keep the first identical to the standalone FM KIT.
 # Name, algorithm, pitch offset, decay/release rate offset, carrier gain, modulator gain.
+import os
+SONGBOOK = os.environ.get('SONGBOOK') != '0'   # the bank since 1.4: by what a sound does in a song (SONGBOOK=0: the 1.3 bank)
+voices = {bytes(v[118:]).decode().strip(): (v, fx) for _, vs in INSTRUMENTS for v, fx in vs}
+RELEASED_ROWS = [(list(v), dict(fx)) for _, vs in INSTRUMENTS for v, fx in vs]
+RELEASED = set(voices)
+
+# ---- the bank since 1.4: by what a sound does in a song
+FXN = ["dist", "filter", "phaser", "chorus", "delay", "reverb"]
+def p(r,l,d,m,off=56,v=2,det=0):
+    return op(r,l,*pluck(d,max(12,d-17),m,off),vel=v,det=det,hi=9 if r>=3 else 0)
+def h(r,l,rise=68,end=89,off=49,v=2,det=0):
+    return op(r,l,*hold(rise,end,off),det=det,vel=v,hi=10 if r>=3 else 0)
+
+
+def add(name,fb,ops,fx,**kw):
+    voices[name]=(voice(name,5,fb,ops,**kw),{FXN.index(k):tuple(t) for k,t in fx.items()})
+
+# Three operator pairs per patch. Keep the low anchor independent of the bright attack.
+add("DUSK WURL",4,[p(1,96,31,89,55),p(1,76,45,77,57,6),
+    p(1,88,34,86,52,2,-3),p(2,67,46,74,56,5),p(3,76,52,57,62,5),p(5,68,64,28,66,6)],
+    {"phaser": [9,44,22], "reverb": [0,32,14]},lfo=(24,18,3,0,4,1))
+add("PALM MUTE",3,[p(1,97,48,76,72),p(1,78,59,48,76,5),
+    p(2,86,53,60,74,3,2),p(3,70,62,36,72,5),p(4.02,80,74,26,82,5),p(7.31,80,76,23,84,5)],
+    {"reverb": [0,19,10]},gain=5)
+add("PICK BASS",3,[p(1,99,31,93,69,1),p(1,65,41,81,69,4),
+    p(2,87,41,83,71),p(1,74,57,56,72,5),p(4,79,63,38,77,4),p(5.1,78,71,38,78,6)],
+    {},octave=-1)
+add("SLOW FILM",4,[h(1,91,41,94,37,2,-4),h(1,65,31,75,38,4),
+    h(1,88,35,93,39,2,4),h(2,66,30,82,38,4),h(2,77,32,86,35,3,1),h(3,60,39,75,35,5)],
+    {"chorus": [12,61,39], "reverb": [1,52,23]},sync=0,lfo=(10,0,8,0,4,1),gain=3)
+add("JANGLE",4,[p(1,95,34,89,50),p(2,73,48,68,53,5),
+    p(1,87,35,86,52,2,4),p(3,69,40,69,53,5),p(2,83,42,73,52,3,-4),p(5.02,71,59,40,61,5)],
+    {"chorus": [19,53,32], "reverb": [2,40,19]},gain=-4)
+add("RUBBER",6,[h(1,98,96,94,70,1),p(1,81,51,74,71,4),
+    h(2,86,91,83,72),p(2,81,54,71,70,5),p(3,77,55,49,71,3),p(1,71,65,49,75,5)],
+    {},octave=-1,bend=((97,68,48,70),(55,50,50,50)))
+add("DUB KEYS",5,[p(1,93,48,79,61),p(1,74,56,58,65,5),
+    p(2,83,43,76,59,2,2),p(2,67,51,65,65,4),p(3,77,54,64,66),p(5,65,63,53,65,5)],
+    {"delay": [37,41,26], "reverb": [0,33,12]},gain=6)
+add("NEON REED",5,[h(1,92,76,92,58),h(2,74,82,85,58,4),
+    h(1,87,65,90,54,2,-3),h(1,71,84,82,54,4),p(3,74,45,68,57,4),p(2,76,51,53,61,5)],
+    {"delay": [30,26,14], "reverb": [2,36,14]},lfo=(35,39,15,0,4,2))
+add("NIGHT BUS",5,[h(1,92,65,91,46,2,-5),h(1,68,74,84,50,4),
+    h(1,89,68,88,48,2,5),h(2,70,67,83,48,4),h(2,77,43,86,45,2,-2),h(1,67,61,79,46,4)],
+    {"chorus": [22,53,36], "reverb": [1,40,15]},sync=0)
+add("FUZZ HOOK",6,[h(1,93,85,93,62),h(1,79,91,87,62,3),
+    h(1,86,79,92,59,2,3),h(2,73,85,85,59,4),h(2,75,80,85,55,3,-2),h(1,69,72,84,58,4)],
+    {"dist": [19,43,33], "phaser": [11,54,27], "reverb": [0,26,11]},gain=-5,lfo=(32,26,11,0,4,2))
+
+# a sixties combo organ: thin and reedy, every note the same from start to end, a quick vibrato
+add("COMBO ORG",5,[h(1,92,96,97,78,0),h(1,72,96,97,78,0),
+    h(2,86,96,97,78,0,1),h(2,70,96,97,78,0),h(4,76,96,97,78,0,-1),h(1,62,96,97,78,0)],
+    {"chorus": [30,30,22], "reverb": [0,30,12]},lfo=(62,20,7,0,4,2))
+# a warm pad as an old polysynth makes it: two voices a little apart, a third an octave down, slow in, slow out
+add("VELVET",5,[h(1,92,38,95,38,1,-5),h(1,78,34,86,40,2),
+    h(1,90,36,95,38,1,5),h(2,74,32,84,40,2,2),h(0.5,84,34,93,36,1),h(1,68,30,80,38,2)],
+    {"chorus": [16,58,40], "reverb": [1,50,24]},sync=0,lfo=(14,0,5,0,4,1),gain=5)
+
+# Revoice a familiar patch. Gain on output operators, drive on modulators.
+def patch(name,base,level=0,drive=0,spread=0,rise=0,decay=0,release=0,lfo=None,**fx):
+    v=voices[base][0].copy()
+    out=HEARD[v[110]+1]
+    for i in range(6):
+        j=17*i
+        carrier=6-i in out
+        if not v[j+14]:continue
+        v[j+14]=min(99,max(1,v[j+14]+(level if carrier else drive)))
+        if carrier and spread:v[j+12]=(v[j+12]&7)+8*(7+spread*([-1,1,1,-1,1,-1][i]))
+        for k,d in enumerate([-rise,decay,decay,-release]):
+            v[j+k]=min(99,max(1,v[j+k]+d))
+    if lfo:v[112:117]=lfo
+    v[118:]=name.ljust(10).encode()
+    assert len(v)==128 and name not in voices
+    voices[name]=(v,{FXN.index(k):t for k,t in fx.items()})
+
+patch('PHASE EP','E-PIANO',1,4,phaser=[18,76,51],reverb=[0,25,11])
+patch('UPRIGHT','PIANO',-1,-3,2,decay=4,reverb=[0,29,14])
+patch('OLD ROOM','PIANO',-2,-7,4,decay=6,lfo=[12,0,9,0,8+16],filter=[0,76,12],reverb=[0,41,20])
+patch('CLOUD PNO','FELT PIANO',-5,-4,3,7,-4,9,chorus=[14,44,28],reverb=[1,62,31])
+patch('ROTARY','ORGAN',1,2,2,lfo=[40,8,7,0,24],phaser=[42,70,42],chorus=[34,42,19])
+patch('SUN ORGAN','SOFT ORGAN',-3,6,3,phaser=[12,78,40],dist=[13,52,44],reverb=[2,48,14])
+patch('CHORUS GTR','ELEC GTR',-5,-4,2,chorus=[20,63,38],reverb=[0,41,18])
+patch('FUZZ GTR','ELEC GTR',-5,4,decay=-5,dist=[30,38,39],reverb=[0,24,12])
+patch('MUTE BASS','PICK BASS',0,-3,decay=16,release=-8)
+patch('OLD BASS','BASS',0,-5,decay=-6,filter=[0,68,12])
+patch('DIRT BASS','PICK BASS',-4,5,dist=[29,41,38])
+patch('DISCO BASS','SYNTH BASS',0,4,decay=9,release=-5,filter=[0,77,22])
+patch('POLY SAW','SAW LEAD',-6,-6,3,rise=6,chorus=[22,47,26])
+patch('PULSE','SQUARE',-5,-2,2,chorus=[11,66,34])
+patch('WIDE POLY','NIGHT BUS',-1,5,6,chorus=[21,52,32],reverb=[0,38,14])
+patch('SOFT POLY','NIGHT BUS',0,-7,2,8,0,4,filter=[0,72,8],chorus=[15,62,29])
+patch('HAZE','AIR PAD',3,-2,3,phaser=[8,61,41],reverb=[1,56,28])
+patch('SUNSET','SLOW FILM',0,4,2,-12,1,2,phaser=[18,45,21],chorus=[21,53,24])
+patch('VHS','NIGHT BUS',-1,-3,3,5,0,5,lfo=[16,0,14,0,24],filter=[0,66,11],chorus=[13,69,32])
+patch('BLOOM','SWEEP PAD',-1,4,2,6,-5,7,reverb=[1,70,27],delay=[46,24,14])
+patch('TAPE STR','STRINGS',0,-4,4,lfo=[11,0,8,0,24],filter=[0,78,9],phaser=[9,44,33])
+patch('ENSEMBLE','STRINGS',-1,2,5,chorus=[24,66,51],reverb=[1,34,17])
+patch('WOOD PLK','MARIMBA',4,0,decay=4,reverb=[0,29,12])
+patch('DISCO KEY','CLAVINET',0,3,decay=3,phaser=[29,67,33])
+patch('TAPE VOX','AAH',-1,-3,4,lfo=[14,0,10,0,24],chorus=[11,42,41],filter=[0,69,17])
+patch('GHOST','OOH',-2,-6,5,9,0,9,delay=[43,30,23],reverb=[1,72,31])
+patch('CASSETTE','DUSK WURL',-2,-6,4,lfo=[16,0,11,0,24],filter=[0,70,10],chorus=[10,58,27])
+patch('WOBBLE','SOFT KEYS',-1,2,3,lfo=[26,0,22,0,24],phaser=[20,52,37])
+patch('DUST','FELT PIANO',-2,-1,4,decay=9,dist=[17,36,39],filter=[0,62,15])
+patch('BROKEN','TOY PIANO',2,1,6,lfo=[22,0,19,0,24],delay=[29,33,24])
+patch('SWELL','JANGLE',0,-3,3,48,-10,8,reverb=[1,57,38])
+# the tape row: sounds as a tape keyboard plays them back, unsteady and a little dull
+patch('TAPE FLUTE','FLUTE',0,-3,2,lfo=[12,0,9,0,24],filter=[0,74,10],reverb=[0,34,16])
+patch('TAPE BRASS','SYN BRASS',-2,-5,3,4,lfo=[10,0,8,0,24],filter=[0,68,10],chorus=[10,40,24])
+patch('TAPE ORGAN','SOFT ORGAN',0,-2,3,lfo=[13,0,10,0,24],filter=[0,72,8],phaser=[7,50,30],reverb=[0,36,14])
+patch('SLOW STR','STRINGS',0,-3,3,14,0,8,chorus=[14,50,36],reverb=[1,58,26])
+patch('SOFT CHOIR','CHOIR',-1,-5,3,10,0,8,chorus=[10,44,30],reverb=[1,64,28])
+
+# TAPE KEYS was 5 dB over the others (RELEASED_ROWS, the 1.3 bank, keeps it as it was)
+voices['TAPE KEYS'][0][:] = [x - 5 if j < 102 and j % 17 == 14 and 6 - j // 17 in HEARD[voices['TAPE KEYS'][0][110] + 1] else x
+                             for j, x in enumerate(voices['TAPE KEYS'][0])]
+
+# Role chooses which part of the arrangement to replace.
+rows=[
+('Electric piano','chords','DUSK WURL|REED PIANO|E-PIANO|TAPE KEYS|PHASE EP'),
+('Piano','chords','FELT PIANO|UPRIGHT|OLD ROOM|CLOUD PNO|HONKY TONK'),
+('Organ','chords','SOFT ORGAN|ROTARY|SUN ORGAN|COMBO ORG|ROCK ORGAN'),
+('Guitar','hook','ELEC GTR|JANGLE|PALM MUTE|CHORUS GTR|FUZZ GTR'),
+('Electric bass','bass','PICK BASS|BASS|MUTE BASS|OLD BASS|DIRT BASS'),
+('Synth bass','bass','RUBBER|SYNTH BASS|SUB BASS|ACID BASS|DISCO BASS'),
+('Analog synth','chords','NIGHT BUS|POLY SAW|PULSE|WIDE POLY|SOFT POLY'),
+('Dream synth','chords','SLOW FILM|HAZE|SUNSET|VHS|BLOOM'),
+('Strings','chords','STRINGS|SLOW STR|ENSEMBLE|CELLO|PIZZICATO'),
+('Pad','chords','WARM PAD|VELVET|AIR PAD|DARK PAD|SHIMMER'),
+('Lead','hook','NEON REED|SQUARE|SOFT LEAD|FUZZ HOOK|FIFTH LEAD'),
+('Pluck','hook','SOFT PLUCK|WOOD PLK|SYN PLUCK|GLASS|BUBBLE'),
+('Keys','chords','CLAVINET|SOFT KEYS|GLASS KEYS|DUB KEYS|DISCO KEY'),
+('Choir','chords','CHOIR|AAH|OOH|SOFT CHOIR|GHOST'),
+('Mallets','hook','VIBES|MARIMBA|KALIMBA|MUSIC BOX|BELLS'),
+('Horns','hook','SYN BRASS|BRASS|MUTED TPT|FLUTE|SOFT SAX'),
+('Tape','chords','TAPE STR|TAPE VOX|TAPE FLUTE|TAPE BRASS|TAPE ORGAN'),
+('Lo-fi','chords','CASSETTE|RADIO|WOBBLE|DUST|BROKEN'),
+('Texture','texture','SWELL|DRONE|WIND|SIGNAL|RISER'),
+('Percussion','perc','KICK|SNARE|TOM|HI-HAT|COWBELL'),
+('Drum kit','beat','FM KIT|TIGHT KIT|DEEP KIT|METAL KIT|GLASS KIT')]
+
+if SONGBOOK:
+    if os.environ.get('SONGBOOK_ROWS'):
+        import json
+        json.dump([[n, r, [[v, int(v not in RELEASED)] for v in vs.split('|')]] for n, r, vs in rows], open(os.environ['SONGBOOK_ROWS'], 'w'))
+    INSTRUMENTS = [(n.upper(), [(voices[v][0], {k: tuple(t) for k, t in voices[v][1].items()}) for v in vs.split('|')]) for n, _, vs in rows if n != 'Drum kit']
+    INSTRUMENTS = [("DRUMS", x) if n == "PERCUSSION" else (n, x) for n, x in INSTRUMENTS]
+
+
 KITS = [
     ("FM KIT",    5,  0,   0,  0,  0),
     ("TIGHT KIT", 1,  2,  12,  2, -4),
@@ -762,7 +911,7 @@ if __name__ == "__main__":
     assert all(len(v) == VERSIONS for _, v in INSTRUMENTS)
     every = [x for _, versions in INSTRUMENTS for x in versions]
     assert len({bytes(v[118:]) for v, _ in every}) == len(every), "two sounds of one name"
-    out = ["/* made by tools/instruments.py */", f"#define KIT_FIRST {KIT_FIRST}u", f"#define INSTR_N {len(every)}u   /* sounds */",
+    out = ["/* made by tools/instruments.py */", *(["#define BANK_SONGBOOK 1"] if SONGBOOK else []), f"#define KIT_FIRST {KIT_FIRST}u", f"#define INSTR_N {len(every)}u   /* sounds */",
            f"#define INSTR_VER {VERSIONS}u   /* ... so many of each instrument */", "static const uint8_t INSTR_VMEM[INSTR_N][128] = {"]
     out += ["    {" + ",".join(map(str, v)) + "}," for v, _ in every]
     out += ["};", "static const struct { uint8_t on, p[6][3]; } INSTR_FX[INSTR_N] = {"]
@@ -770,9 +919,19 @@ if __name__ == "__main__":
         p = [fx.get(i, USUAL[i]) for i in range(6)]
         out.append("    {%d, {%s}}," % (sum(1 << i for i in fx), ", ".join("{%d, %d, %d}" % tuple(x) for x in p)))
     out += ["};", "static const uint8_t KIT_VMEM[INSTR_VER][6][128] = {"]
+    if SONGBOOK:                          # the bank before (1.3), for a store that still holds it (store_rebank)
+        out[1:1] = [f"#define PREV_N {len(RELEASED_ROWS)}u   /* the bank before: its sounds (without the kits) */"]
+        tail = ["static const uint8_t PREV_VMEM[PREV_N][128] = {"] + ["    {" + ",".join(map(str, v)) + "}," for v, _ in RELEASED_ROWS]
+        tail += ["};", "static const struct { uint8_t on, p[6][3]; } PREV_FX[PREV_N] = {"]
+        for _, fx in RELEASED_ROWS:
+            q = [fx.get(i, USUAL[i]) for i in range(6)]
+            tail.append("    {%d, {%s}}," % (sum(1 << i for i in fx), ", ".join("{%d, %d, %d}" % tuple(x) for x in q)))
+        tail += ["};"]
+    else:
+        tail = []
     for kit in kits:
         out.append("    {")
         out += ["        {" + ",".join(map(str, v)) + "}," for v in kit[1:]]
         out.append("    },")
-    out += ["};"]
+    out += ["};"] + tail
     open(sys.argv[1], "w").write("\n".join(out) + "\n")

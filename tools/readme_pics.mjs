@@ -24,7 +24,7 @@ const png = (ex, name) => {
   const ih = Buffer.alloc(13); ih.writeUInt32BE(W, 0); ih.writeUInt32BE(W, 4); ih[8] = 8; ih[9] = 2;
   fs.writeFileSync(new URL(name + ".png", out), Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ih), chunk("IDAT", zlib.deflateSync(raw, { level: 9 })), chunk("IEND", Buffer.alloc(0))]));
 };
-for (const n of [1, 45, 51, 100]) {          // sounds, a chord held
+for (const n of [1, 37, 58, 76]) {          // sounds, a chord held
   const { ex, run } = await start();
   ex.web_midi(0xC0, n - 1, 0); run(1500); ex.web_keys(0b10010001); run(250); png(ex, "sound-" + n);
 }

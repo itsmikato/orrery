@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* The frame to the panel: only the pieces that changed. The frame is looked at in tiles of 4 x 4 pixels, each
- * remembered by a sum over its pixels; the changed tiles of a row go out as boxes, each with its own window. At the
- * panel's 12 MHz a whole frame takes 77 ms, what moves in a picture about 10. While one box goes out (DMA) the next
+ * remembered by a sum over its pixels; the changed tiles of a row go out as boxes, each with its own window. At
+ * 12 MHz a whole frame takes 77 ms, what moves in a picture about 10 (hal_fm1.c: LCD_BAUD). While one box goes out (DMA) the next
  * is made ready, so two buffers. Needs lcd_cmd, lcd_start (the DMA) and lcd_sync (its end); tests/lcd.c runs it
  * against a panel made of memory. */
 #define TILE_W 4u
 #define TILE_H 4u
 #define TILES (SCR_W / TILE_W)
+#define LCD_GAP 2u                           /* so many tiles that stayed end a box: one alone between two that changed goes along */
 static uint32_t tile_sum[SCR_H / TILE_H][TILES];
 static uint16_t box_px[2][SCR_W * TILE_H] __attribute__((aligned(4)));   /* as the panel takes it: high byte first */
 static uint8_t box_at, lcd_all = 1;          /* lcd_all: the panel holds something else, everything goes out */
@@ -51,7 +52,7 @@ static void lcd_frame(const uint16_t *f)     /* (f: at an address of whole words
     uint32_t r, t, i, j;
     for (r = 0; r < SCR_H / TILE_H; r++) {
         const uint16_t *row = f + r * TILE_H * SCR_W;
-        uint32_t from = TILES;               /* the box being gathered starts at this tile (TILES: none) */
+        uint32_t from = TILES, end = 0;      /* the box being gathered: its first tile (TILES: none), the tile after its last */
         for (t = 0; t <= TILES; t++) {
             uint32_t changed = 0;
             if (t < TILES) {
@@ -59,10 +60,15 @@ static void lcd_frame(const uint16_t *f)     /* (f: at an address of whole words
                 changed = lcd_all || sum != tile_sum[r][t];
                 tile_sum[r][t] = sum;
             }
-            if (changed && from == TILES)
-                from = t;
-            if (!changed && from != TILES) {
-                uint32_t x = from * TILE_W, w = t * TILE_W - x;
+            if (changed) {
+                if (from == TILES)
+                    from = t;
+                end = t + 1u;
+            }
+            /* a box ends at the row's end, or once LCD_GAP tiles in a row stayed: fewer than that go out again
+             * with it (32 bytes each, 21 us), which is less than a box of its own costs */
+            if (from != TILES && (t == TILES || t + 1u - end >= LCD_GAP)) {
+                uint32_t x = from * TILE_W, w = end * TILE_W - x;
                 uint16_t *d = box_px[box_at];
                 for (j = 0; j < TILE_H; j++) {
                     const uint16_t *s = row + j * SCR_W + x;

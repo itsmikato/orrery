@@ -43,6 +43,8 @@ static int touch_drive(uint32_t k), touch_is_down(uint32_t k);
 static uint32_t touch_strength(uint32_t k, int late);
 static void touch_forget(uint32_t k);
 static void touch_note(uint32_t k, uint32_t vel, uint32_t ms);
+static uint32_t touch_pressure(uint32_t k, uint32_t now_ms, int held);
+#define TOUCH_EVERY 5u                    /* ms between two looks at the pressure */
 #define KEY_AT(col, rowbit) ((uint32_t)FM1_KEYMAP[rowbit][col] - 14u)
 #define FM1_INPUT_ANALOG(col, rowbit, v, driven) \
     (FM1_KEYMAP[rowbit][col] >= 14 ? touch_sample(KEY_AT(col, rowbit), (v), (driven)) : (void)0)
@@ -92,6 +94,10 @@ static uint32_t hal_lock(void) { return irq_save(); }
 static void hal_unlock(uint32_t s) { irq_restore(s); }
 
 /* ------------------------------------------------------------ screen --- */
+/* The panel's clock for pictures: 60 MHz / (LCD_BAUD + 1). 4: 12 MHz, the original firmware's. 2: 20 MHz, a frame's
+ * bytes out in 0.6 of the time (the panel takes 60 MHz by its data sheet; what the board's wiring takes is tried by eye:
+ * a picture with wrong pixels means back to 4) */
+#define LCD_BAUD 2u
 static uint8_t lcd_small[16];             /* a command's bytes, in RAM for the DMA */
 
 static uint8_t lcd_busy;                  /* a box is on its way out */
@@ -136,7 +142,7 @@ static void lcd_fill_rows(uint32_t y, uint32_t h, uint16_t rgb)
 static void lcd_init(void)
 {
     uint32_t r;
-    fm1_lcd_hw_init();                    /* (12 MHz, the original's clock: it stays at that) */
+    fm1_lcd_hw_init();                    /* (12 MHz, the original's clock, while the panel is set up) */
     fm1_delay_ms(50);
     for (r = 0; r < sizeof LCD_SEQ; r += 2u + LCD_SEQ[r + 1u]) {
         if (!LCD_SEQ[r])
@@ -144,7 +150,7 @@ static void lcd_init(void)
         else
             lcd_cmd(LCD_SEQ[r], LCD_SEQ + r + 2u, LCD_SEQ[r + 1u]);
     }
-    fm1_lcd_baud(4);
+    fm1_lcd_baud(LCD_BAUD);               /* (the panel is set up at the original's 12 MHz; pictures go faster) */
     lcd_fill_rows(0, SCR_H, 0);
     lcd_cmd(0x29, 0, 0);                  /* DISPON */
 }
@@ -229,6 +235,17 @@ static void input_keys(hal_input_t *in)
         if ((fresh >> k) & 1u)
             touch_note(k, in->vel[k], (fm1_ticks() - t0) / (1000u * FM1_TICKS_PER_US));
     in->keys = said = keys | fresh;
+    {                                     /* the pressure on the held keys, every TOUCH_EVERY ms (else as it was) */
+        static uint32_t at;
+        static uint8_t press[NKEYS];
+        uint32_t now = hal_ms();
+        if (now - at >= TOUCH_EVERY) {
+            at = now;
+            for (k = 0; k < NKEYS; k++)
+                press[k] = (uint8_t)touch_pressure(k, now, (int)((in->keys >> k) & 1u));
+        }
+        memcpy(in->press, press, sizeof press);
+    }
 }
 
 static void hal_input(hal_input_t *in)
@@ -399,6 +416,7 @@ static void audio_silence(void)           /* IRQs off: the DMA would loop what i
 
 /* ------------------------------------------------------------- store --- */
 #define STORE_AT FL_DATA_LO               /* 0x97000: a firmware's own data (fm1_flash.h) */
+#define KEYS_AT 0xC7000u                  /* what the keys have learnt: the sector under what keeps itself (below) */
 static int fl_read_safe(uint32_t off, void *p, uint32_t n)   /* 256-byte windows with interrupts off */
 {
     uint8_t *d = p;
@@ -423,7 +441,7 @@ static int hal_store_read(void *dst, uint32_t from, uint32_t n)
 static int hal_store_write(const void *base, uint32_t total, uint32_t from, uint32_t n)
 {
     uint32_t s, took, f;
-    if (!flash_ok || !FL_IN(STORE_AT, total, FL_DATA_LO, FL_DATA_HI) || from > total || n > total - from)
+    if (!flash_ok || !FL_IN(STORE_AT, total, FL_DATA_LO, KEYS_AT) || from > total || n > total - from)
         return -1;
     for (s = from / 0x1000u; s * 0x1000u < from + n; s++) {   /* the sectors the change touches, each as a whole */
         uint32_t off = s * 0x1000u, k = total - off < 0x1000u ? total - off : 0x1000u;
@@ -490,6 +508,41 @@ static int hal_keep_erase(uint32_t off)
     rc = FL_FAR(fl_erase4k_ram)(KEEP_AT + off, &took);
     irq_restore(f);
     keep_stat[3]++;
+    return rc;
+}
+
+/* what the keys have learnt: a sector between the store and what keeps itself, written and erased the same way */
+_Static_assert(FL_IN(KEYS_AT, KEYS_SIZE, FL_DATA_LO, KEEP_AT), "the keys' sector lies under the kept loop");
+static int hal_keys_read(void *dst, uint32_t off, uint32_t n)
+{
+    if (!flash_ok || !FL_IN(off, n, 0u, KEYS_SIZE))
+        return -1;
+    return fl_read_safe(KEYS_AT + off, dst, n);
+}
+static int hal_keys_prog(uint32_t off, const uint8_t *src)
+{
+    uint32_t took, f;
+    int rc;
+    if (!flash_ok || (off & 255u) || !FL_IN(off, 256u, 0u, KEYS_SIZE))
+        return -1;
+    audio_turn();
+    f = irq_save();
+    rc = FL_FAR(fl_prog_ram)(KEYS_AT + off, src, 256u, &took);
+    irq_restore(f);
+    return rc;
+}
+static int hal_keys_erase(void)
+{
+    uint32_t took, f;
+    int rc;
+    if (!flash_ok)
+        return -1;
+    fm1_wdt_feed();
+    f = irq_save();
+    audio_silence();
+    fm1__led_lines(0);                    /* (the scan stands still: no column left bright) */
+    rc = FL_FAR(fl_erase4k_ram)(KEYS_AT, &took);
+    irq_restore(f);
     return rc;
 }
 
@@ -569,6 +622,7 @@ static int hal_c1_run(void (*fn)(uint32_t), uint32_t arg) { return fm1_cpu1_run(
 static int hal_c1_wait(void) { return fm1_cpu1_wait(); }
 
 #include "../src/orrery.c"
+_Static_assert(sizeof store <= KEYS_AT - STORE_AT, "the store ends under the keys' sector");
 
 /* notes, program change and bank select from a computer or a keyboard over USB-MIDI */
 static void midi_poll(void)

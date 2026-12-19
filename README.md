@@ -4,17 +4,18 @@ A custom firmware for the M-VAVE FM-1. It turns it into an FM synth where every 
 you can watch it move as you play.
 
 - **One button, one page.** Each page has four values, one for each knob, in the knob's colour.
-- **Twenty-one instruments with five versions each** to start with, and room for 128 more sounds from your computer. DX7 sounds work too.
+- **Twenty-one instruments with five versions each**, picked for making songs: electric pianos, basses, pads, tape and lo-fi
+  sounds, five drum kits. And room for 128 more sounds from your computer. DX7 sounds work too.
 - **A looper with four tracks.** Each track has its own sound, and your loops save themselves.
 - **Six effects, an arpeggiator and an LFO.**
-- **Keys that feel how hard you play**, and MIDI over USB.
+- **Keys that feel how hard you play** and when you lean on them, and MIDI over USB.
 - **Record it over the USB cable**, straight into a computer.
 
 [![Install on The Firmware Hub](https://img.shields.io/badge/install-The%20Firmware%20Hub-4c9bff?style=for-the-badge)](https://thefirmwarehub.com/firmware/orrery/)
 [![Play it in the browser](https://img.shields.io/badge/play-in%20the%20browser-46dc82?style=for-the-badge)](https://mikato.studio/orrery)
 
 <p>
-<img src="docs/img/sound-1.png" width="200" alt="Piano 1: six operators on two orbits"> <img src="docs/img/sound-45.png" width="200" alt="Guitar 4: a tilted system with wavy planets"> <img src="docs/img/sound-100.png" width="200" alt="Waves: spiky planets on one orbit"> <img src="docs/img/sound-51.png" width="200" alt="Bass 5: six orbits close together">
+<img src="docs/img/sound-1.png" width="200" alt="Dusk Wurl: amber planets with rings around them"> <img src="docs/img/sound-37.png" width="200" alt="Haze: pink, with a glow around the middle"> <img src="docs/img/sound-58.png" width="200" alt="Syn Pluck: green planets with rings"> <img src="docs/img/sound-76.png" width="200" alt="Syn Brass: golden rays from the middle">
 </p>
 
 You don't need an FM-1 to try it: [play it in the browser](https://mikato.studio/orrery).
@@ -71,7 +72,7 @@ The effects are distortion, filter, phaser, chorus, delay and reverb.
 
 ## Play a drum kit
 
-Turn **PRESETS** past Space to **21 FM KIT**. On HOME, turn **ALGORITHM** to change all twelve hits together.
+Turn **PRESETS** past Percussion to **21 FM KIT**. On HOME, turn **ALGORITHM** to change all twelve hits together.
 The five versions are **FM KIT** (original), **TIGHT KIT** (short and punchy), **DEEP KIT** (lower and longer),
 **METAL KIT** (bright and biting) and **GLASS KIT** (ringing tones).
 
@@ -91,6 +92,12 @@ Operator and envelope edits change the kick. Hold **SAVE** outside SEQ to make y
 Press **SEQ**, then **REC** and play the kick. Add hats and snare as the loop comes around.
 Each step holds up to four notes and uses the hardest strike for all of them. In step recording,
 a new chord replaces the step. Pick another track with **SELECT** to play a melody over the drums.
+
+## How the keys feel
+
+- **Play harder** and a sound gets louder and brighter. Each of the lower 20 keys learns how hard you usually play it, so they
+  even out after a while. It remembers that when you switch it off.
+- **Lean on a held key** and the note wavers and gets brighter. This works on the lower 20 keys, not on the drum kits.
 
 ## How to read the picture
 
@@ -118,6 +125,9 @@ Good to know:
 
 ## Your own sounds
 
+**Coming from 1.3 or older?** The built-in sounds are new. Your own sounds (129 to 256) and your loops stay as they are, and a
+built-in sound you had changed moves to your next free place. Make a backup first anyway.
+
 - Turn the knobs until you like it, then **hold SAVE**. Built-in instruments stay as they came; the first save makes a copy in your sounds. Later saves replace that copy.
 - Want an instrument back as it was? The tool below can do that. The five versions of instrument 1 are places 1 to 5, those of
   instrument 2 are 6 to 10, and so on: `--clear 7` brings back the second version of instrument 2.
@@ -142,14 +152,14 @@ recording is silent too. The first time, your Mac may ask if the accessory may c
 On a Mac, if only short blips get recorded: click the orange microphone in the menu bar while your music program is open and
 set **Mic Mode** to **Standard**. Voice Isolation takes music for noise and removes it.
 
-While you record, a changed loop waits for a quiet moment to save itself, so your recording has no gap in it. SAVE
-breathes if that takes long. Stop the loop or the recording, and it's saved.
+While you record, a changed loop waits with saving itself, so your recording has no gap in it. It's saved when the recording
+stops, or after half a minute without playing. SAVE breathes until then.
 
 ## MIDI
 
 Over USB, in and out:
 
-- Notes, with how hard they are played.
+- Notes, with how hard they are played and how much you lean on them (aftertouch).
 - Program change picks a sound. Bank 1 reaches places 129 to 256.
 - Turning PRESETS sends the sound's number to your computer, so a recording finds the right sound again.
 

@@ -24,6 +24,14 @@ algorithm byte. The synth masks the algorithm to five bits and selects a patch a
 per voice while retaining the original key for note-off. Kit keys bypass glide and transpose.
 Live recording adds distinct notes to the nearest step. All four notes share one velocity.
 
+## The bank, and the update from 1.3
+
+The 105 sounds are written by `tools/instruments.py`; since 1.4 they are ordered by what a sound does in a song. The 1.3 bank is
+still in the firmware, only to recognise a store that holds it (`store_rebank` in `src/app.c`): at the first start places 1..105
+get the new bank, a sound of the old one that had been changed moves to the next empty place from 129 on, and one's own sounds,
+the loop with its sounds and the settings stay. `tests/smoke.mjs` does this with a store made by the 1.3.0 build
+(`tests/store13.mjs`).
+
 ## What has been tested
 
 Everything runs in the browser
@@ -66,6 +74,12 @@ louder and, as far as a sound's operators listen to it, brighter. (There are no 
 read from the resistance of the carbon pill under each key, `src/touch.c`. The seven top keys are read more
 coarsely.) The looper keeps it step by step, the arpeggiator note by note, and it goes out over USB-MIDI as the
 notes' velocity; notes coming in are played with theirs.
+
+A held key that is leant on does more (pressure, `touch_pressure` in `src/touch.c`, the way MONK-1 and Felucca read it): its
+note wavers at the sound's own LFO, 8 cents each way with all of it and up to 32 in a sound whose LFO already moves the
+pitch, and its modulators open by up to 6 dB, so it gets brighter. No page and no knob: every sound does it. Only the 20
+lower keys (F3 .. C5); not a kit's pads, not keys that feed the arpeggiator. It goes out over USB-MIDI as each note's
+aftertouch; aftertouch and channel pressure coming in do the same to the notes they name.
 
 
 ## MIDI in detail

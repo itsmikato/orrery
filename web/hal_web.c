@@ -34,6 +34,7 @@ static int hal_store_read(void *dst, uint32_t from, uint32_t n)
     memcpy(dst, nor + STORE_AT + from, n);
     return 0;
 }
+static uint32_t web_cut = ~0u;            /* (tests: the power goes after so many more sectors of the store) */
 static int hal_store_write(const void *base, uint32_t total, uint32_t from, uint32_t n)
 {
     uint32_t s;
@@ -41,6 +42,9 @@ static int hal_store_write(const void *base, uint32_t total, uint32_t from, uint
         return -1;
     for (s = from / 4096u; s * 4096u < from + n; s++) {   /* the pieces the change touches, each as a whole */
         uint32_t k = total - s * 4096u < 4096u ? total - s * 4096u : 4096u;
+        if (!web_cut)
+            break;
+        web_cut -= web_cut != ~0u;
         memset(nor + STORE_AT + s * 4096u, 0xFF, 4096);
         memcpy(nor + STORE_AT + s * 4096u, (const uint8_t *)base + s * 4096u, k);
     }
@@ -73,6 +77,34 @@ static int hal_keep_erase(uint32_t off)
         return -1;
     memset(nor + KEEP_AT + off, 0xFF, 4096);
     web_erases++;
+    web_erase_loud += (uint32_t)web_loud();
+    return 0;
+}
+#define KEYS_AT 0xC7000u                  /* (as on the FM-1) */
+static uint32_t web_keys_fail;
+static int hal_keys_read(void *dst, uint32_t off, uint32_t n)
+{
+    if (off > KEYS_SIZE || n > KEYS_SIZE - off)
+        return -1;
+    memcpy(dst, nor + KEYS_AT + off, n);
+    return 0;
+}
+static int hal_keys_prog(uint32_t off, const uint8_t *src)
+{
+    uint32_t i;
+    if (off % 256u || off > KEYS_SIZE - 256u)
+        return -1;
+    if (web_keys_fail)                    /* (the power goes in the middle of a page, for the tests: half of it is there) */
+        for (i = 0; i < 16u; i++)
+            nor[KEYS_AT + off + i] &= src[i];
+    else
+        for (i = 0; i < 256u; i++)
+            nor[KEYS_AT + off + i] &= src[i];
+    return 0;
+}
+static int hal_keys_erase(void)
+{
+    memset(nor + KEYS_AT, 0xFF, KEYS_SIZE);
     web_erase_loud += (uint32_t)web_loud();
     return 0;
 }
@@ -166,6 +198,14 @@ EXPORT void web_test_touch_init(void) { touch_init(); }
 EXPORT uint32_t web_test_touch_drive(uint32_t k) { return (uint32_t)touch_drive(k); }
 EXPORT uint32_t web_test_strength(uint32_t k, uint32_t late) { return touch_strength(k, (int)late); }
 EXPORT void web_test_touch_forget(uint32_t k) { touch_forget(k); }
+EXPORT void web_test_touch_note(uint32_t k, uint32_t vel) { touch_note(k, vel, 0); }   /* the press is over being read: the key learns from it */
+EXPORT uint32_t web_test_touch_firm(uint32_t k) { return k < TOUCH_TOP0 ? touch_firm(k) : 0u; }
+EXPORT uint32_t web_test_keys_kept(void) { return keys.writes | keys.erases << 16; }   /* what the keys learnt: pages written, the sector erased */
+EXPORT void web_test_keys_fail(uint32_t on) { web_keys_fail = on; }
+EXPORT uint32_t web_test_pressure(uint32_t k, uint32_t ms, uint32_t held) { return touch_pressure(k, ms, (int)held); }
+EXPORT void web_key_press(uint32_t k, uint32_t p) { if (k < NKEYS) web_in.press[k] = (uint8_t)(p > 127u ? 127u : p); }   /* how hard key k is leant on from now on */
+EXPORT uint32_t web_test_lean(uint32_t note) { return note > 127u ? syn.press_all : syn.press[note]; }
+EXPORT int32_t web_test_lean_pitch(int32_t lv, int32_t lean, uint32_t depth) { return syn_lean_pitch(lv, lean, depth); }
 EXPORT uint32_t web_test_step_vel(uint32_t i) { return step_vel(seq_step(play.pattern, i)); }
 EXPORT void web_keys(uint32_t mask) { web_in.keys = mask & ((1u << NKEYS) - 1u); }
 EXPORT void web_enc(uint32_t role, int32_t n) { if (role < NE) web_in.enc[role] += n; }
@@ -252,6 +292,14 @@ EXPORT void web_test_track_fx(uint32_t part, uint32_t on, uint32_t e, uint32_t a
     p[e % FX_N][0] = (uint8_t)a; p[e % FX_N][1] = (uint8_t)b; p[e % FX_N][2] = (uint8_t)c;
     fx_set_track(part, on, p);
 }
+/* the keys' effects: which are on (bit e), and effect e's three values (the others as they are) */
+EXPORT void web_test_keys_fx(uint32_t on, uint32_t e, uint32_t a, uint32_t b, uint32_t c)
+{
+    uint32_t f;
+    for (f = 0; f < FX_N; f++)
+        fx.on[f] = (on >> f) & 1u;
+    fx.p[e % FX_N][0] = (uint8_t)a; fx.p[e % FX_N][1] = (uint8_t)b; fx.p[e % FX_N][2] = (uint8_t)c;
+}
 EXPORT uint32_t web_test_part_live(uint32_t part)
 {
     uint32_t i, n = 0;
@@ -263,6 +311,7 @@ EXPORT uint8_t *web_nor(void) { return nor; }
 EXPORT uint32_t web_nor_size(void) { return sizeof nor; }
 EXPORT void web_nor_erase(void) { memset(nor, 0xFF, sizeof nor); }
 EXPORT uint32_t web_flash_writes_count(void) { return web_writes; }
+EXPORT void web_test_store_cut(uint32_t sectors) { web_cut = sectors; }
 EXPORT uint32_t web_keep_count(void) { return web_keeps + web_erases; }   /* (the page: the flash changed) */
 EXPORT void web_test_keep_fail(uint32_t on) { web_keep_fail = on; }
 EXPORT uint32_t web_test_erase_loud(void) { return web_erase_loud; }      /* erases while something sounded: must stay 0 */

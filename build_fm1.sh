@@ -41,7 +41,7 @@ CC="pi32v2/bin/clang"
 for s in crt0 fm1_vec fm1_isr fm1_cpu1; do
     tc $CC -target pi32v2 -c "$B/chip/$s.S" -o "$W/$OUT/$s.o"
 done
-tc $CC -target pi32v2 -Os -ffunction-sections -fno-builtin -Wall -Wno-unused-function -Wno-unused-const-variable \
+tc $CC -target pi32v2 -O2 -ffunction-sections -fno-builtin -Wall -Wno-unused-function -Wno-unused-const-variable \
     "-DFELUCCA_ID=\"$ID\"" -I"$B/chip" -I"$B/boards/fm1" -I"$W/build/gen" -I"$W/src" \
     -c "$W/fm1/hal_fm1.c" -o "$W/$OUT/orrery.o"
 tc pi32v2/bin/ld -T "$W/fm1/app.ld" "$W/$OUT/crt0.o" "$W/$OUT/fm1_vec.o" "$W/$OUT/fm1_isr.o" "$W/$OUT/fm1_cpu1.o" "$W/$OUT/orrery.o" -o "$W/$OUT/orrery.elf"

@@ -141,6 +141,7 @@ assert.ok(muted < 0.01, `every operator's LEVEL at 0: next to silence (${muted.t
 // zero crossings of one held note over a second, on a fresh sound.
 B.LFO = 3; B.GLO = 5; EN.K4 = 6; EN.PRESET = 2;
 ex.web_enc(EN.PRESET, 1); shot();                 // a fresh sound: every operator back at its level
+ex.web_midi(0xC0, 6, 0); shot();                  // (a sound whose operators at level 0 are exactly silent, as not every sound's are)
 hold(0, 900); tap(B.HOME);                        // (FX held: without its effects)
 const lfo = tap(B.LFO);
 ex.web_enc(EN.K3, 40);
@@ -563,7 +564,7 @@ B.SAVE = 7;
   assert.equal(six.web_test_slot() & 255, 129, "and it starts on the one it was left on (now 130)");
   assert.equal(six.web_test_tone(128), 20, "129: the first, with its edit");
   assert.equal(six.web_test_tone(2), 0, "3 is an instrument's");
-  assert.equal(six.web_flash_writes_count(), 2, "carried over and stored, then the instruments put in the bank's places, and stored");
+  assert.equal(six.web_flash_writes_count(), 3, "carried over and stored, then the instruments put in the bank's places, and stored");
   const seven = await fresh();
   new Uint8Array(seven.memory.buffer, seven.web_nor(), seven.web_nor_size()).set(new Uint8Array(six.memory.buffer, six.web_nor(), six.web_nor_size()));
   seven.web_boot(); seven.web_test_still(1);
@@ -1284,8 +1285,23 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   assert.equal(r.e.web_keep_count(), r1, "over, but the sound needs its time: not yet");
   r.e.web_test_load(0); keys(6000);
   assert.ok(r.e.web_keep_count() > r1, "the recording is over: the loop keeps itself");
-  r.e.web_test_recorded(1); r.e.web_keys(0); r.tap(PLAY); r.step(1, 2); const r2 = r.e.web_keep_count(); r.run(8000);
-  assert.ok(r.e.web_keep_count() > r2, "recorded, but quiet: kept");
+  // (a page written in a rest takes sound out of the note that follows it: measured on the FM-1 2026-12-19. So a rest
+  // is not enough: only when nobody has played or touched anything for half a minute)
+  r.e.web_test_recorded(1); r.e.web_keys(0); r.tap(PLAY); r.step(1, 2); const r2 = r.e.web_keep_count(); r.run(12000);
+  assert.equal(r.e.web_keep_count(), r2, "recorded, and quiet for some seconds: a rest, it waits");
+  r.e.web_keys(1 << 7); r.run(300); r.e.web_keys(0); r.run(25000);
+  assert.equal(r.e.web_keep_count(), r2, "a note in between: the wait starts again");
+  r.run(12000);
+  assert.ok(r.e.web_keep_count() > r2, "recorded, but nobody playing for half a minute: kept");
+  // left alone for a minute, then a recording begins and a computer picks a sound: the pages would go out two seconds
+  // later, just before the first note. The recording's start and what a computer sends count as somebody playing
+  r.e.web_test_recorded(0); r.run(60000); const r3 = r.e.web_keep_count();
+  r.e.web_test_recorded(1); r.e.web_midi(0xC0, 20, 0); r.run(25000);
+  assert.equal(r.e.web_keep_count(), r3, "a recording just begun, a sound picked from a computer: it waits");
+  r.e.web_midi(0xF8, 0, 0); r.run(12000);
+  assert.ok(r.e.web_keep_count() > r3, "half a minute on: kept (a clock from the computer does not hold it up)");
+  r.e.web_test_recorded(0); r.run(40000); r.e.web_midi(0xC0, 21, 0); const r4 = r.e.web_keep_count(); r.run(6000);
+  assert.ok(r.e.web_keep_count() > r4, "no recording: kept after its two seconds, as ever");
   assert.equal((await boot(r.nor())).notes(), r.notes(), "and it comes back");
   // it does not go in: SAVE says so, and takes it
   c.e.web_test_keep_fail(1); c.step(9, 9); c.run(25000);
@@ -1452,7 +1468,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   const loud = n => { let s = 0; for (let k = 0; k < n; k++) { e.web_render(128); for (const x of new Float32Array(e.memory.buffer, e.web_out_l(), 128)) s += x * x; } return Math.sqrt(s / (n * 128)); };
   const FILTER = 1, REVERB = 5;
   run(900);
-  e.web_midi(0xC0, 11, 0); run(30);                         // the keys: place 12 (CHURCH: the reverb is a large HALL), its effects off
+  e.web_midi(0xC0, 47, 0); run(30);                         // the keys: place 48 (AIR PAD: the reverb is a large HALL), its effects off
   e.web_buttons(1 << 0); run(400); e.web_buttons(0); run(60);
   assert.equal(e.web_test_hands() >> 8, 0, "the keys' effects are off");
   e.web_test_track(1, 0);
@@ -1586,7 +1602,7 @@ for (const full of [false, true]) {
   for (const start of ["the first start", "the next one"]) {
     const e = await boot(nor), places = Array.from({ length: 256 }, (_, i) => i).filter(i => e.web_test_tone(i) !== -128);
     const say = (x) => `${full ? "full, " : ""}${start}: ${x}`;
-    assert.equal([0, 4, 10, 40, 49, 50, 99].map(i => name(e, i)).join(), "E-PIANO,SOFT KEYS,ORGAN,MARIMBA,CELESTA,SAW LEAD,DRONE", say("the instruments are there"));
+    assert.equal([0, 4, 10, 40, 49, 50, 99].map(i => name(e, i)).join(), "DUSK WURL,PHASE EP,SOFT ORGAN,STRINGS,SHIMMER,NEON REED,COWBELL", say("the instruments are there"));
     assert.equal(at.map(i => name(e, i) + " " + e.web_test_tone(i)).join(), "PIANO 2 9,SYN LEAD 3 0,GUITAR 3 0,WAVES -7", say("the changed ones, and those the tracks play, are kept"));
     if (full) for (let i = 128; i < 256; i++) assert.equal(name(e, i), "OWN " + (i + 1), say("one's own are where they were"));
     else assert.equal(name(e, 128) + name(e, 130), "MINE AMINE B", say("one's own are where they were"));
@@ -1596,13 +1612,70 @@ for (const full of [false, true]) {
     assert.equal(e.web_test_slot() & 255, at[2], say("the sound in the hands is the one it was"));
     assert.equal(Array.from({ length: 16 }, (_, i) => e.web_test_step(i)).join(""), "1000100000000000", say("the loop, with the step that was not SAVEd"));
     assert.equal(e.web_lit_level(4) >> 7 & 1, 0, say("nothing to save"));
-    assert.equal(e.web_flash_writes_count(), start === "the first start" ? 1 : 0, say("stored once"));
+    assert.equal(e.web_flash_writes_count(), start === "the first start" ? 2 : 0, say("stored once, your places before the instruments"));
     e.web_buttons(1 << 9); for (let k = 0; k < 30; k++) e.web_render(128); e.web_buttons(0); for (let k = 0; k < 30; k++) e.web_render(128);
     const stored = flash(e);
     e.web_enc(0, -1); for (let k = 0; k < 30; k++) e.web_render(128);
     assert.equal(e.web_test_slot() & 255, at[1], say("track 1 has its sound"));
     nor = start === "the first start" ? stored : nor;
   }
+}
+// a store as 1.3.0 left it (tests/store13.mjs): the bank there was gives way to this one; what is one's own stays, a sound
+// of that bank that was changed (E-PIANO, TONE +9) moves to the next empty place, and is still the one in the hands
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
+  const boot = async (nor, cut) => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports;
+    e._initialize?.();
+    if (cut !== undefined) e.web_test_store_cut(cut);
+    if (nor) new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).set(nor); else e.web_nor_erase();
+    e.web_boot(); e.web_test_still(1);
+    for (let k = 0; k < 900; k++) e.web_render(128);
+    return e;
+  };
+  const name = (e, i) => Array.from({ length: 10 }, (_, k) => String.fromCharCode(e.web_test_name(i, k))).join("").trimEnd();
+  const whole = (e, i) => name(e, i) + e.web_test_tone(i) + Array.from({ length: 18 }, (_, k) => e.web_test_fx(i, k)).join();
+  const fresh = await boot(null), bank = Array.from({ length: 105 }, (_, i) => whole(fresh, i)).join("|");
+  let nor = zlib.gunzipSync(fs.readFileSync(new URL("fixtures/bank13-store.bin.gz", import.meta.url)));
+  for (const start of ["the first start", "the next one"]) {
+    const e = await boot(nor), say = (x) => `from 1.3, ${start}: ${x}`;
+    assert.equal(Array.from({ length: 105 }, (_, i) => whole(e, i)).join("|"), bank, say("the bank as on a new one"));
+    assert.equal([128, 129].map(i => name(e, i) + " " + e.web_test_tone(i)).join(), "MINE 0,E-PIANO 9", say("one's own, and the changed one"));
+    assert.equal(Array.from({ length: 256 }, (_, i) => i).filter(i => e.web_test_tone(i) !== -128).length, 107, say("and nothing else"));
+    assert.equal(e.web_test_slot() & 255, 129, say("the changed one is still in the hands"));
+    nor = new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice();
+  }
+  // the power gone after any of the sectors of that first start: nothing of one's own is lost
+  const was = zlib.gunzipSync(fs.readFileSync(new URL("fixtures/bank13-store.bin.gz", import.meta.url)));
+  for (let cut = 0; cut < 14; cut++) {
+    const a = await boot(was, cut), e = await boot(new Uint8Array(a.memory.buffer, a.web_nor(), a.web_nor_size()).slice());
+    const all = Array.from({ length: 256 }, (_, i) => i).filter(i => e.web_test_tone(i) !== -128).map(i => name(e, i) + " " + e.web_test_tone(i));
+    assert.ok(all.includes("MINE 0") && all.includes("E-PIANO 9"), `from 1.3, the power gone after ${cut} sectors: one's own and the changed one are there`);
+  }
+}
+// another sound while one is heard: no crackle. The wave bends no harder around the change than it did before (an effect that
+// is switched in one sample bends it 5 to 40 times as hard); and what rang in an effect that went off does not come back with it
+{
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
+  const fresh = async () => {
+    const x = (await WebAssembly.instantiate(wasm, {})).instance.exports; x._initialize?.(); x.web_boot(); x.web_test_still(1);
+    const rec = n => { const o = []; for (let k = 0; k < n; k++) { x.web_render(128); o.push(...new Float32Array(x.memory.buffer, x.web_out_l(), 128)); } return o; };
+    rec(900); return { x, rec };
+  };
+  const bend = o => { let m = 0; for (let i = 2; i < o.length; i++) m = Math.max(m, Math.abs(o[i] - 2 * o[i - 1] + o[i - 2])); return m; };
+  const chord = [48, 55, 60, 64];
+  for (const held of [true, false]) for (const [a, b] of [[15, 20], [41, 43], [47, 49], [49, 50], [6, 11], [31, 32], [46, 81], [11, 12], [92, 1]]) {
+    const { x, rec } = await fresh();
+    x.web_midi(0xC0, a - 1, 0); rec(200); for (const n of chord) x.web_midi(0x90, n, 100); rec(300);
+    if (!held) { for (const n of chord) x.web_midi(0x80, n, 0); rec(20); }
+    const before = rec(100); x.web_midi(0xC0, b - 1, 0); const after = rec(60), j = bend([...before.slice(-2), ...after]);
+    assert.ok(j < 2.5 * bend(before) + 0.0005, `place ${a} to ${b}, ${held ? "held" : "let go"}: no crackle (${j.toFixed(4)} / ${bend(before).toFixed(4)})`);
+  }
+  const { x, rec } = await fresh();
+  x.web_midi(0xC0, 47, 0); rec(200); for (const n of chord) x.web_midi(0x90, n, 100); rec(400); for (const n of chord) x.web_midi(0x80, n, 0); rec(60);
+  x.web_midi(0xC0, 21, 0); rec(200);                        // BASS: no effects; then AIR PAD again, no key down
+  x.web_midi(0xC0, 47, 0); const back = rec(400).reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  assert.equal(back, 0, "AIR PAD's old tail does not come back with it");
 }
 // two cores: some of the tracks are rendered on the second one. What comes out is the same to the sample as with
 // one core, whichever tracks it takes (here the second core is the test's: it does its share at once)
@@ -1634,6 +1707,88 @@ for (const full of [false, true]) {
   assert.equal(differ, -1, "the same to the sample with one core and with two");
 }
 
+// ---- pressure: a held key leant on (src/touch.c touch_pressure, synth.c, app.c), and MIDI's aftertouch
+{
+  const e = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {})).instance.exports;
+  e._initialize?.(); e.web_boot();
+  const run = (ms) => { for (let k = 0; k < ms * 44.1 / 128; k++) e.web_render(128); };
+  const PLAIN = 0, DRIVEN = 1;
+  run(2600);
+  e.web_test_touch_init();
+  let ms = 0;
+  // key 3 lands at 620 and sits; what it reads then, every 5 ms as the scan would have it
+  const hold = (d, n) => { let p = 0; for (let i = 0; i < n; i++) { e.web_test_touch(3, 300, PLAIN); e.web_test_touch(3, d, DRIVEN); ms += 5; p = e.web_test_pressure(3, ms, 1); } return p; };
+  assert.equal(hold(620, 20), 0, "a key that only sits: no pressure");
+  assert.equal(hold(600, 40), 0, "it goes on settling after the note: the rest follows it down");
+  assert.equal(hold(596, 30), 0, "a little more is noise");
+  const some = hold(560, 30), all = hold(380, 40);
+  assert.ok(some > 20 && some < 110, "leant on: some of it, " + some);
+  assert.equal(all, 127, "leant on hard: all of it");
+  { const back = hold(560, 40); assert.ok(back > 15 && back <= some, "eased half way: about as much as on the way in, a little less (the rest creeps after a long lean), " + back + " " + some); }
+  assert.equal(hold(600, 40), 0, "eased all the way: none");
+  assert.equal(hold(640, 20), 0, "lighter than it sat: none, and that is the rest now");
+  assert.ok(hold(560, 30) > some / 3, "leant on again from there: counted from the new rest");
+  assert.equal(e.web_test_pressure(3, ms, 0), 0, "let go");
+  assert.equal(e.web_test_pressure(22, ms, 1), 0, "a top key has none");
+  // what it does to a note: 15 cents each way with all of it, more in a sound whose LFO moves the pitch; none without
+  const cents = (q) => q * 1200 / (1 << 24);
+  assert.ok(Math.abs(cents(e.web_test_lean_pitch((1 << 24) - 1, 127 << 8, 0)) - 8) < 1, "8 cents up at the LFO's top");
+  assert.ok(Math.abs(cents(e.web_test_lean_pitch(0, 127 << 8, 0)) + 8) < 1, "8 down at its bottom");
+  assert.ok(Math.abs(cents(e.web_test_lean_pitch(0, 127 << 8, 99)) + 32) < 2, "to 32 where the LFO is deep");
+  assert.equal(e.web_test_lean_pitch(123456, 0, 50), 0, "none: the pitch as it is");
+  // through the app: the key's note gets it, it goes out as aftertouch, and is over with the key
+  const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
+  const bright = (x) => { let hf = 0, en = 0; for (let i = 1; i < x.length; i++) { hf += (x[i] - x[i - 1]) ** 2; en += x[i] ** 2; } return 10 * Math.log10(hf / en); };
+  // the same second of a held pad in two instruments, one of them leant on (by `lean`): how much brighter it is
+  const brighter = async (lean) => {
+    const out = [];
+    for (const on of [0, 1]) {
+      const x = (await WebAssembly.instantiate(wasm, {})).instance.exports; x._initialize?.(); x.web_boot();
+      const go = (ms) => { for (let k = 0; k < ms * 44.1 / 128; k++) x.web_render(128); };
+      go(2600); x.web_midi(0xC0, 40, 0); go(300);   // (STRINGS: modulators to open up)
+      const o = []; lean(x, go, on);
+      for (let k = 0; k < 350; k++) { x.web_render(128); o.push(...new Float32Array(x.memory.buffer, x.web_out_l(), 128)); }
+      out.push(bright(o));
+    }
+    return out[1] - out[0];
+  };
+  const byKey = await brighter((x, go, on) => { x.web_keys(1 << 7); go(600); x.web_key_press(7, on ? 127 : 0); go(100); });
+  assert.ok(byKey > 3, "a key leant on: brighter, by " + byKey.toFixed(1) + " dB");
+  const byNote = await brighter((x, go, on) => { x.web_midi(0x90, 60, 100); go(600); if (on) x.web_midi(0xA0, 60, 127); go(100); });
+  assert.ok(byNote > 3, "aftertouch from outside: brighter, by " + byNote.toFixed(1) + " dB");
+  const byAll = await brighter((x, go, on) => { x.web_midi(0x90, 60, 100); go(600); if (on) x.web_midi(0xD0, 127, 0); go(100); });
+  assert.ok(byAll > 3, "channel pressure: brighter, by " + byAll.toFixed(1) + " dB");
+  const other = await brighter((x, go, on) => { x.web_midi(0x90, 60, 100); go(600); if (on) x.web_midi(0xA0, 61, 127); go(100); });
+  assert.equal(other, 0, "aftertouch on another note: this one as it was");
+  e.web_midi(0xC0, 40, 0); run(300);
+  e.web_keys(1 << 7); run(300);
+  const note = (e.web_test_midi_last() >> 8) & 127;
+  e.web_key_press(7, 100); run(60);
+  assert.equal(e.web_test_lean(note), 100, "the key's note is leant on");
+  assert.equal(e.web_test_midi_last(), 0xA0 << 16 | note << 8 | 100, "out as that note's aftertouch");
+  const n0 = e.web_test_midi_count(); run(200);
+  assert.equal(e.web_test_midi_count(), n0, "nothing more goes out while it stays");
+  e.web_keys(0); run(30);
+  assert.equal(e.web_test_lean(note), 0, "key up: over");
+  assert.equal(e.web_test_midi_last(), 0x80 << 16 | note << 8, "the note's end is the last thing out");
+  e.web_key_press(7, 0); run(1500);
+  // MIDI in: aftertouch on a note (over with the note), channel pressure on all
+  e.web_midi(0x90, 64, 100); e.web_midi(0xA0, 64, 90); run(30);
+  assert.equal(e.web_test_lean(64), 90, "aftertouch from outside");
+  e.web_midi(0x80, 64, 0); run(30);
+  assert.equal(e.web_test_lean(64), 0, "over with its note");
+  e.web_midi(0x90, 64, 100); e.web_midi(0xA0, 64, 90); e.web_midi(0x90, 64, 0);
+  assert.equal(e.web_test_lean(64), 0, "and with a note ended by a note-on of no velocity");
+  e.web_midi(0xD0, 77, 0); run(30);
+  assert.equal(e.web_test_lean(128), 77, "channel pressure");
+  e.web_midi(0xD0, 0, 0); run(600);
+  // a kit's pads take none
+  e.web_midi(0xC0, 100, 0); run(300);
+  e.web_keys(1 << 7); e.web_key_press(7, 127); run(60);
+  assert.equal(e.web_test_midi_last() >> 16, 0x90, "a pad: no aftertouch out");
+  e.web_keys(0); e.web_key_press(7, 0); run(300);
+}
+
 // ---- how hard a key is struck (src/touch.c): the readings of a press, as the FM-1's scan hands them over
 {
   const wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
@@ -1652,11 +1807,20 @@ for (const full of [false, true]) {
   for (let i = 0; i < 20; i++) ex.web_test_touch(21, 200, TOP);
   for (let i = 0; i < 6; i++) ex.web_test_touch(21, 204 | 1024, TOP);
   assert.equal(ex.web_test_strength(21, 0), 100, "the top keys too: the line's noise is no reading");
-  assert.ok(press(3, 650) < 127 && press(3, 650) !== 100, "one press inside the scale: from now on they are read"); up(3);
+  assert.ok(press(3, 700) < 127 && press(3, 700) !== 100, "one press inside the scale: from now on they are read"); up(3);
   assert.equal(ex.web_test_strength(3, 0), 0, "and the next press is waited for");
-  const at = [530, 560, 600, 650, 720, 800, 890].map((d) => { const v = press(3, d); up(3); return v; });
+  const at = [440, 560, 600, 650, 720, 800, 890].map((d) => { const v = press(3, d); up(3); return v; });
   assert.equal(at[0], 127, "the hardest landing is 127");
-  assert.ok(at.every((v, i) => v >= 24 && (!i || v < at[i - 1])), "softer landings are softer: " + at);
+  // a key that has learnt nothing yet, as Mika's keys read in ordinary playing (read off the FM-1 2026-12-19: 650 .. 900,
+  // the firmer ones 655 .. 700; pressed hard on request 450 .. 530)
+  { const firm = press(3, 680); up(3);
+    assert.ok(at[1] >= 116 && at[1] <= 122, "the usual firm landing plays about 119, not yet all of it: " + at[1]);
+    assert.ok(firm >= 88 && firm <= 100, "a firmer press of a soft player is well up the scale: " + firm);
+    const weak = press(3, 790); up(3);
+    assert.ok(weak >= 66 && weak <= 80, "an ordinary one is well heard: " + weak);
+    const light = press(3, 850); up(3);
+    assert.ok(light >= 50 && light <= 64, "and a light one is not lost: " + light); }
+  assert.ok(at.every((v, i) => v >= 36 && (!i || v < at[i - 1])), "softer landings are softer: " + at);
   ex.web_test_touch(4, 300, PLAIN); ex.web_test_touch(4, 800, DRIVEN);
   assert.equal(ex.web_test_strength(4, 0), 0, "one reading is not enough: it may have caught the key still falling");
   ex.web_test_touch(4, 300, PLAIN); ex.web_test_touch(4, 560, DRIVEN);
@@ -1671,11 +1835,109 @@ for (const full of [false, true]) {
   ex.web_test_touch(6, 850, PLAIN); ex.web_test_touch(6, 1000, DRIVEN); ex.web_test_touch(6, 700, PLAIN); ex.web_test_touch(6, 990, DRIVEN);
   assert.equal(ex.web_test_strength(6, 0), 0, "a key not seated yet: wait");
   const lightest = ex.web_test_strength(6, 1);
-  assert.equal(lightest, 24, "waited long enough: as light as can be, and still to be heard");
+  assert.equal(lightest, 36, "waited long enough: as light as can be, and still to be heard");
   ex.web_test_touch(7, 300, PLAIN); ex.web_test_touch(7, 1010, DRIVEN); ex.web_test_touch(7, 300, PLAIN); ex.web_test_touch(7, 950, DRIVEN);
   assert.equal(ex.web_test_strength(7, 0), 0, "two readings of a key that barely touches: it may be landing yet");
   ex.web_test_touch(7, 300, PLAIN); ex.web_test_touch(7, 600, DRIVEN);
   assert.equal(ex.web_test_strength(7, 0), at[2], "and there it is");
+  // each key its own scale: a key whose pill reads lighter learns where its firm presses land
+  {
+    const hit = (k, d) => { const v = press(k, d); ex.web_test_touch_note(k, v); up(k); return v; };
+    assert.equal(ex.web_test_touch_firm(10), 560, "a key not learnt yet: the usual firm landing");
+    const first = hit(10, 560);
+    assert.ok(first >= 116 && first <= 122, "a press as firm as that plays about 119: " + first);
+    assert.equal(hit(11, 500), 127, "and one clearly firmer all of it");
+    // key 12 reads lighter: its firm presses land at 680, its medium ones at 790; key 13 firmer: 480 and 600
+    const before = hit(12, 680);
+    for (let i = 0; i < 3; i++) hit(12, 790);
+    assert.ok(ex.web_test_touch_firm(12) >= 560 && ex.web_test_touch_firm(12) < 590, "a few medium presses move it little: " + ex.web_test_touch_firm(12));
+    for (let i = 0; i < 200; i++) hit(12, i % 4 ? 790 : 680);       // a while of playing: three medium, one firm
+    for (let i = 0; i < 200; i++) hit(13, i % 4 ? 600 : 480);
+    const f12 = ex.web_test_touch_firm(12), f13 = ex.web_test_touch_firm(13);
+    assert.ok(f12 > 680 && f12 <= 720, "the lighter key has learnt its firm landing, and rests a little above it: " + f12);
+    assert.ok(f13 > 480 && f13 < 530, "the firmer key likewise: " + f13);
+    const firm12 = hit(12, 680), firm13 = hit(13, 480), mid12 = hit(12, 790), mid13 = hit(13, 600);
+    assert.ok(firm12 > before + 12, "its firm press plays as a firm one now: " + before + " -> " + firm12);
+    assert.ok(Math.abs(firm12 - firm13) <= 6 && Math.abs(mid12 - mid13) <= 12, "the two keys answer alike: firm " + firm12 + " " + firm13 + ", medium " + mid12 + " " + mid13);
+    // one stray hit does little; a few of them teach it; and it finds its way back
+    const f0 = ex.web_test_touch_firm(13); hit(13, 400);
+    assert.ok(f0 - ex.web_test_touch_firm(13) <= 33, "one very hard hit: a quarter of the way");
+    for (let i = 0; i < 10; i++) hit(13, 400);
+    assert.ok(ex.web_test_touch_firm(13) < 415, "eleven of them: learnt");
+    for (let i = 0; i < 300; i++) hit(13, 600);
+    assert.ok(ex.web_test_touch_firm(13) > 560, "and after a while of softer playing it has come back up: " + ex.web_test_touch_firm(13));
+    for (let i = 0; i < 2000; i++) hit(13, 890);
+    assert.equal(ex.web_test_touch_firm(13), 720, "never past where a firm landing can be");
+    hit(14, 200); assert.ok(ex.web_test_touch_firm(14) >= 400, "nor under it");
+  }
+  // what the keys have learnt keeps itself: into a sector of its own once all is quiet, and there again after a start
+  {
+    const KEYS_AT = 0xC7000, STORE_AT = 0x97000;
+    const boot2 = async (nor) => { const x = await fresh(); if (nor) new Uint8Array(x.memory.buffer, x.web_nor(), x.web_nor_size()).set(nor); x.web_boot(); return x; };
+    const go = (x, ms) => { for (let k = 0; k < ms * 44.1 / 128; k++) x.web_render(128); };
+    const flash = (x) => new Uint8Array(x.memory.buffer, x.web_nor(), x.web_nor_size()).slice();
+    const learn = (x, k, d, n) => { for (let j = 0; j < n; j++) { for (let i = 0; i < 4; i++) { x.web_test_touch(k, 300, PLAIN); if (x.web_test_touch_drive(k)) x.web_test_touch(k, d, DRIVEN); } x.web_test_touch_note(k, x.web_test_strength(k, 0)); for (let i = 0; i < 4; i++) x.web_test_touch(k, 1023, PLAIN); x.web_test_touch_forget(k); } };
+    const kept = (x) => x.web_test_keys_kept() & 0xFFFF, erased = (x) => x.web_test_keys_kept() >> 16;
+    const pages = (nor) => { let n = 0; for (let p = 0; p < 16; p++) if (nor.slice(KEYS_AT + p * 256, KEYS_AT + p * 256 + 256).some(b => b !== 0xFF)) n = p + 1; return n; };
+    const blank = new Uint8Array((await fresh()).web_nor_size()).fill(0xFF);   // a flash with nothing in it
+    let x = await boot2(blank); go(x, 3000);
+    const start = flash(x);
+    x.web_test_touch_init(); learn(x, 0, 650, 1);                   // (a first press inside the scale: the keys read)
+    go(x, 8000);
+    assert.equal(kept(x), 0, "nothing learnt worth keeping: the flash is left alone");
+    learn(x, 4, 700, 60); learn(x, 9, 470, 12);
+    const f4 = x.web_test_touch_firm(4), f9 = x.web_test_touch_firm(9);
+    assert.ok(f4 > 660 && f9 < 500, "learnt: " + f4 + " " + f9);
+    x.web_keys(1 << 3); go(x, 6000);
+    assert.equal(kept(x), 0, "not while a key is held");
+    x.web_keys(0); go(x, 2000);
+    assert.equal(kept(x), 0, "nor right after: only when it has been quiet a while");
+    for (let i = 0; i < 6; i++) { const q = new Uint8Array(x.memory.buffer, x.web_sysex_buf(), 6); q.set([0x7D, 0x6F, 0x72, 0x62, 9, 0x74]); x.web_sysex(6); go(x, 1500); }
+    assert.equal(kept(x), 0, "nor while a computer is talking to it: a backup or sounds may be under way");
+    go(x, 6000);
+    assert.ok(kept(x) === 1 && erased(x) === 0, "quiet: what was learnt goes into the flash, one page, into erased flash with no erase");
+    go(x, 70000);
+    assert.equal(kept(x), 1, "and not again while nothing more is learnt");
+    assert.equal(x.web_test_erase_loud(), 0, "never while something sounded");
+    { const a = start, b = flash(x); let diff = 0;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && (i < KEYS_AT || i >= KEYS_AT + 0x1000)) diff++;
+      assert.equal(diff, 0, "nothing outside the keys' own sector has changed: what SAVE keeps and the kept loop are as they were");
+      assert.equal(pages(b), 1, "one page of it used"); }
+    let y = await boot2(flash(x)); go(y, 3000);
+    assert.ok(Math.abs(y.web_test_touch_firm(4) - f4) <= 2 && Math.abs(y.web_test_touch_firm(9) - f9) <= 2, "there again after a start: " + y.web_test_touch_firm(4) + " " + y.web_test_touch_firm(9));
+    assert.equal(y.web_test_touch_firm(15), 560, "a key never played: the usual");
+    y.web_test_touch_init(); learn(y, 0, 650, 1);
+    assert.ok(Math.abs(y.web_test_touch_firm(4) - f4) <= 2, "the keys' start does not undo it");
+    go(y, 8000);
+    assert.equal(kept(y), 0, "nothing new learnt: nothing written");
+    learn(y, 15, 450, 12); go(y, 8000);
+    assert.ok(kept(y) === 1 && pages(flash(y)) === 2, "more learnt: the next page");
+    // the power goes in the middle of a page: the record before it counts, and the next one goes after the broken page
+    learn(y, 16, 450, 12); y.web_test_keys_fail(1); go(y, 70000);
+    assert.equal(kept(y), 2, "(a page begun)");
+    const cut = flash(y);
+    let z = await boot2(cut); go(z, 3000);
+    assert.ok(z.web_test_touch_firm(15) < 480 && Math.abs(z.web_test_touch_firm(4) - f4) <= 2, "a page cut off: the one before it counts: " + z.web_test_touch_firm(15));
+    assert.equal(z.web_test_touch_firm(16), 560, "(what the broken one held is not there)");
+    z.web_test_touch_init(); learn(z, 0, 650, 1); learn(z, 16, 450, 12); go(z, 8000);
+    assert.ok(kept(z) === 1 && pages(flash(z)) === 4, "and the next record goes after the broken page");
+    z = await boot2(flash(z)); go(z, 3000);
+    assert.ok(z.web_test_touch_firm(16) < 480 && z.web_test_touch_firm(15) < 480, "and counts after the next start");
+    // sixteen pages, then the sector is erased and it starts again; something else lying there is no record
+    const junk = blank.slice(); for (let i = 0; i < 0x1000; i++) junk[KEYS_AT + i] = (i * 7 + 3) & 255;
+    let w = await boot2(junk); go(w, 3000);
+    assert.equal(w.web_test_touch_firm(4), 560, "another firmware's bytes there: the keys start as new ones");
+    w.web_test_touch_init(); learn(w, 0, 650, 1); learn(w, 4, 700, 60); go(w, 8000);
+    assert.ok(kept(w) === 1 && erased(w) === 1 && pages(flash(w)) === 1, "they are erased first, and the record is the first page");
+    w = await boot2(flash(w)); go(w, 3000);
+    assert.ok(w.web_test_touch_firm(4) > 660, "and it counts");
+    // (a store laid out as before: SAVE and a start still work with the sector in use)
+    w.web_buttons(1 << 7); go(w, 900); w.web_buttons(0); go(w, 1500);
+    const saved = flash(w);
+    assert.ok(saved.slice(STORE_AT, STORE_AT + 4).some(b => b !== 0xFF), "SAVE stores");
+    w = await boot2(saved); go(w, 3000);
+    assert.ok(w.web_test_touch_firm(4) > 660, "the keys are still there after a SAVE and a start");
+  }
   // the seven top keys: how far the line rises above its rest
   const top = (k, rise) => { for (let i = 0; i < 20; i++) ex.web_test_touch(k, 200, TOP); ex.web_test_touch_forget(k); for (let i = 0; i < 3; i++) ex.web_test_touch(k, (200 + rise) | 1024, TOP); return ex.web_test_strength(k, 0); };
   const t = [20, 27, 34, 40, 43].map((r) => top(22, r));

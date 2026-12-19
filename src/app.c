@@ -593,17 +593,133 @@ static void store_settings(void)
 #define LOOP_LOAD 60u                     /* percent of its time the sound may need while a page is written */
 #define LOOP_QUIET 1500u                  /* nothing heard and nothing touched for so long: time to erase what is done with */
 static struct { uint32_t looked, hash, seen_hash, changed, first, begun, erased; uint8_t pending, failed, lost; } loop;
+/* What the keys have learnt (touch.c: where each lower key's firm presses land) keeps itself, so the instrument knows
+ * its keys and its player when it is switched on. It must not put at risk what SAVE keeps (a piece of the store is a
+ * whole sector erased and written again: power lost in that moment takes the stored tracks with it), so it has a
+ * sector of flash of its own (hal_keys_*): a record is one page, written into erased flash after the one before it,
+ * and the newest one whose sum is right counts. Sixteen fit; then the sector is erased and it starts again (power
+ * lost just then: the keys start as new ones, nothing else). A page takes the sound 2 ms and an erase stops it for a
+ * moment: only when nothing plays, nothing is held, nothing has been heard or touched for KEYS_QUIET, no loop is
+ * being kept, no computer records and none has sent anything for as long (a backup, sounds: a write stops the cable
+ * for a moment); when a key has moved by KEYS_BY steps (two counts each) from what the flash
+ * has; KEYS_EVERY apart at least. */
+#define KEYS_MAGIC 0x3159454Bu            /* "KEY1" */
+#define KEYS_PAGES (KEYS_SIZE / 256u)
+#define KEYS_QUIET 4000u
+#define KEYS_EVERY 60000u
+#define KEYS_BY 6u
+typedef struct { uint32_t magic, seq; uint8_t firm[TOUCH_TOP0]; uint32_t crc; } keys_rec_t;
+static struct {
+    uint32_t seq, last, writes, erases;
+    uint32_t cable;                       /* when a computer last sent something of ours: a backup or sounds may be under way */
+    uint8_t have, page, dead;             /* a record was found; the next page to write (KEYS_PAGES: none is erased); the flash failed */
+    uint8_t firm[TOUCH_TOP0];             /* as the flash has them */
+    uint8_t buf[256] __attribute__((aligned(4)));
+} keys;
+static void keys_load(void)
+{
+    keys_rec_t r;
+    uint32_t p, i, used = 0;
+    memset(&keys, 0, sizeof keys);
+    keys.cable = hal_ms() | 1u;
+    for (p = 0; p < KEYS_PAGES; p++) {
+        if (hal_keys_read(keys.buf, p * 256u, 256u)) {
+            keys.dead = 1;
+            return;
+        }
+        for (i = 0; i < 256u && keys.buf[i] == 0xFFu; i++)
+            ;
+        if (i == 256u)
+            continue;
+        used = p + 1u;                    /* (written after the last page with anything in it, whatever that is) */
+        memcpy(&r, keys.buf, sizeof r);
+        if (r.magic != KEYS_MAGIC || r.crc != keep_crc(0, &r, sizeof r - sizeof r.crc) || (keys.have && (int32_t)(r.seq - keys.seq) <= 0))
+            continue;
+        keys.have = 1;
+        keys.seq = r.seq;
+        memcpy(keys.firm, r.firm, sizeof keys.firm);
+    }
+    keys.page = (uint8_t)used;
+    for (i = 0; i < TOUCH_TOP0; i++) {
+        if (keys.have)
+            touch_set(i, keys.firm[i]);
+        else
+            keys.firm[i] = (uint8_t)touch_get(i);
+    }
+}
+static void keys_keep(void)
+{
+    uint32_t now = hal_ms(), k, moved = 0;
+    keys_rec_t r;
+    if (keys.dead || play.playing || app.keys || keep.busy || hal_recorded() || app.reset_watch ||
+        (int32_t)(now - app.loud_ms) <= (int32_t)KEYS_QUIET || (int32_t)(now - app.touched) <= (int32_t)KEYS_QUIET ||
+        (int32_t)(now - keys.cable) <= (int32_t)KEYS_QUIET || (keys.last && now - keys.last < KEYS_EVERY))
+        return;
+    for (k = 0; k < TOUCH_TOP0 && !moved; k++) {
+        uint32_t a = touch_get(k), b = keys.firm[k];
+        moved = (a > b ? a - b : b - a) >= KEYS_BY;
+    }
+    if (!moved)
+        return;
+    keys.last = now | 1u;
+    if (keys.page >= KEYS_PAGES) {        /* full, or something else lies there: erased, and from its start */
+        keys.erases++;
+        if (hal_keys_erase()) {
+            keys.dead = 1;
+            return;
+        }
+        keys.page = 0;
+    }
+    r.magic = KEYS_MAGIC;
+    r.seq = keys.seq + 1u;
+    for (k = 0; k < TOUCH_TOP0; k++)
+        r.firm[k] = (uint8_t)touch_get(k);
+    r.crc = keep_crc(0, &r, sizeof r - sizeof r.crc);
+    memset(keys.buf, 0xFF, sizeof keys.buf);
+    memcpy(keys.buf, &r, sizeof r);
+    k = keys.page++;                      /* (the page is spent whether it took the record or not) */
+    keys.writes++;
+    if (hal_keys_prog(k * 256u, keys.buf) || hal_keys_read(keys.buf, k * 256u, sizeof r) || memcmp(keys.buf, &r, sizeof r))
+        return;                           /* not taken: the next one in a while, on the next page */
+    keys.seq = r.seq;
+    keys.have = 1;
+    memcpy(keys.firm, r.firm, sizeof keys.firm);
+}
+
+/* a computer records, and somebody may be playing: for LOOP_REC_QUIET nothing heard, no key, nothing touched, nothing
+ * from a computer or another instrument (loop_busy: a note, a sound picked, a message of ours), nothing changed in
+ * what is to be kept, and the recording itself that old, says nobody is. (An instrument left alone for a minute, then
+ * a sound picked from a computer, the recording started and a note: without the last four the pages went out just
+ * before that note) */
+#define LOOP_REC_QUIET 30000u
+static uint32_t loop_busy_ms;
+static void loop_busy(void) { loop_busy_ms = hal_ms(); }
+static int loop_rec_wait(uint32_t now)
+{
+    static uint32_t since;
+    static uint8_t was;
+    uint32_t rec = (uint32_t)hal_recorded();
+    if (rec && !was)
+        since = now;
+    was = (uint8_t)rec;
+    return rec && (play.playing || app.keys || (int32_t)(now - app.loud_ms) <= (int32_t)LOOP_REC_QUIET ||
+                   (int32_t)(now - app.touched) <= (int32_t)LOOP_REC_QUIET || (int32_t)(now - loop_busy_ms) <= (int32_t)LOOP_REC_QUIET ||
+                   (loop.pending && now - loop.changed <= LOOP_REC_QUIET) || now - since <= LOOP_REC_QUIET);
+}
 static void loop_tick(void)
 {
     static loop_t l;
     uint32_t now = hal_ms(), base, kept, empty, kept_empty, splash = (int32_t)(app.boot_until - now) > 0;
+    (void)loop_rec_wait(now);             /* (it notes when a recording begins: asked every time) */
     if (app.reset_watch)                  /* (SAVE held while switching on: what is there is about to go) */
         return;
     if (keep.busy) {
         int rc;
-        /* a page stops the cable too, for a packet or two: while a computer records, only where nothing sounds (or
-         * once it stops), so a recording has no gap in it */
-        if (hal_recorded() && (int32_t)(now - app.loud_ms) <= 50) {
+        /* a page stops the cable too, for a packet or two, and the computer then has too little sound for the next
+         * tenth of a second: it fills up with silence, in whatever sounds by then (measured 2026-12-19: a note that
+         * began right after a page written in a rest had nine gaps in it). So while a computer records, only once
+         * it stops, or when nobody is playing (loop_rec_wait) */
+        if (loop_rec_wait(now)) {
             loop.begun = now | 1u;        /* (the wait for a better moment, below, starts when this one is over) */
             return;
         }
@@ -617,7 +733,7 @@ static void loop_tick(void)
         return;
     }
     /* (while the start-up screen shows, all that is done with; later only when room gets short: the lights blink) */
-    if (now - loop.erased >= 100u && !play.playing && !app.keys && !(hal_recorded() && keep_free() > 1u) &&
+    if (now - loop.erased >= 100u && !play.playing && !app.keys && !loop_rec_wait(now) &&
         (splash ? (int32_t)(now - app.loud_ms) > 50 :   /* (signed: the sound's interrupt may say it later than now was read) */
          keep_free() <= 4u && (int32_t)(now - app.loud_ms) > (int32_t)LOOP_QUIET && (int32_t)(now - app.touched) > (int32_t)LOOP_QUIET)) {
         loop.erased = now;
@@ -706,6 +822,16 @@ static int store_put(uint32_t from, uint32_t n)
     if (!rc)
         store_whole = 1;
     return rc;
+}
+
+/* All of it after sounds have moved from the instruments' places to yours (store_renew, store_rebank): yours first, whole
+ * sectors, then what lies before them and not those again. With the power gone in between, a moved sound is where it
+ * was, where it went, or both; from the front it could be in neither */
+static int store_put_moved(void)
+{
+    uint32_t at = (uint32_t)((uint8_t *)&store.sound[STOCK_VOICES] - (uint8_t *)&store) / 4096u * 4096u;
+    int rc = hal_store_write(&store, sizeof store, at, sizeof store - at);
+    return rc ? rc : hal_store_write(&store, sizeof store, 0, at);
 }
 
 /* SAVE: the sound, with its effects, into place dst (the place it is in); the
@@ -828,10 +954,56 @@ static int store_renew(void)
             place_first(i);
     return 1;
 }
-/* where a kept sound is from: its place v, if what is there has its name; else the place that has (the sound moved) */
-static uint8_t place_named(uint32_t v, const uint8_t *patch)
+#ifdef PREV_N
+/* Place k holds the sound the bank before had there, as it came */
+static int place_is_prev(uint32_t k)
 {
+    uint8_t p[FP_SIZE];
+    const sound_t *sd = &store.sound[k];
+    if (k >= PREV_N)
+        return 0;
+    syn_unpack(p, PREV_VMEM[k]);
+    return !memcmp(p, sd->patch, FP_SIZE) && !sd->tone && !sd->attack && !sd->release && sd->fx_on == PREV_FX[k].on &&
+           !memcmp(sd->fx_p, PREV_FX[k].p, sizeof sd->fx_p);
+}
+/* A store with the bank before in it (a quarter of its places still as they came is enough to know it): the
+ * instruments' places get this bank. A sound of the old bank that was changed moves to your next empty place
+ * (none there: it stays, and that instrument is missing its sound). Returns 0: it is not such a store */
+static int store_rebank(void)
+{
+    uint32_t i, k, n = 0;
+    for (i = 0; i < PREV_N; i++)
+        n += store.sound[i].used == 1u && !place_is_first(i) && place_is_prev(i);
+    if (n <= PREV_N / 4u)
+        return 0;
+    for (i = 0; i < KIT_FIRST; i++) {
+        if (store.sound[i].used == 1u && place_is_first(i))
+            continue;
+        if (store.sound[i].used == 1u && !place_is_prev(i)) {
+            for (k = STOCK_VOICES; k < NSLOTS && store.sound[k].used; k++)
+                ;
+            if (k == NSLOTS)
+                continue;
+            store.sound[k] = store.sound[i];
+            if (store.voice == i)
+                app.voice = (uint8_t)k;   /* (for app_init: what is in the hands went there) */
+        }
+        place_first(i);
+    }
+    return 1;
+}
+#endif
+/* where a kept sound is from: its place v, if what is there has its name; else the place that has (the sound moved):
+ * the one with the very same sound before one that only has the name */
+static uint8_t place_named(uint32_t v, const sound_t *s)
+{
+    const uint8_t *patch = s->patch;
     uint32_t i;
+    for (i = 0; i <= NSLOTS; i++) {
+        uint32_t k = i ? i - 1u : v;
+        if (store.sound[k].used == 1u && !memcmp(&store.sound[k], s, sizeof *s))
+            return (uint8_t)k;
+    }
     for (i = 0; i <= NSLOTS; i++) {
         uint32_t k = i ? i - 1u : v;
         if (store.sound[k].used == 1u && !memcmp(store.sound[k].patch + FP_NAME, patch + FP_NAME, 10))
@@ -930,10 +1102,19 @@ static void app_midi(uint32_t status, uint32_t d1, uint32_t d2)
     uint32_t st = status & 0xF0u, v;
     d1 &= 127u;
     d2 &= 127u;
-    if (st == 0x90u)
+    if (status < 0xF8u)                   /* (not the clock: that never stops) */
+        loop_busy();
+    if (st == 0x90u) {
         syn_note_in(d1, d2);
-    else if (st == 0x80u)
+        if (!d2)                          /* (a note ended that way: its pressure is over too) */
+            syn.press[d1] = 0;
+    } else if (st == 0x80u) {
         syn_note_in(d1, 0);
+        syn.press[d1] = 0;
+    } else if (st == 0xA0u)               /* aftertouch: that note's pressure; channel pressure: all of them */
+        syn.press[d1] = (uint8_t)d2;
+    else if (st == 0xD0u)
+        syn.press_all = (uint8_t)d1;
     else if (st == 0xB0u && d1 == 0u)
         app.bank_hi = (uint8_t)d2;
     else if (st == 0xB0u && d1 == 32u)
@@ -1106,6 +1287,8 @@ static void app_sysex(const uint8_t *p, uint32_t n)
     uint32_t k, i, ok = 0;
     if (n < 5u || p[0] != 0x7Du || p[1] != 'o' || p[2] != 'r' || p[3] != 'b')
         return;
+    keys.cable = hal_ms() | 1u;
+    loop_busy();
     switch (p[4]) {
     case 0:
         imp.n = 0;
@@ -1242,6 +1425,17 @@ static void app_sysex(const uint8_t *p, uint32_t n)
                 r[6 + 3 * q] = (uint8_t)(v[q] >> 14 & 127u);
                 r[7 + 3 * q] = (uint8_t)(v[q] >> 7 & 127u);
                 r[8 + 3 * q] = (uint8_t)(v[q] & 127u);
+            }
+            hal_sysex_out(r, sizeof r);
+            break;
+        }
+        if (n == 6u && p[5] == 0x74u) {   /* where each lower key's firm presses land, as it has learnt it (touch.c): two sevens each */
+            static uint8_t r[6 + 2 * TOUCH_TOP0];
+            r[0] = 0x7D; r[1] = 'o'; r[2] = 'r'; r[3] = 'b'; r[4] = 0x7D;
+            r[5] = p[5];
+            for (i = 0; i < TOUCH_TOP0; i++) {
+                r[6 + 2 * i] = (uint8_t)(touch_firm(i) >> 7);
+                r[7 + 2 * i] = (uint8_t)(touch_firm(i) & 127u);
             }
             hal_sysex_out(r, sizeof r);
             break;
@@ -1505,6 +1699,9 @@ static void app_init(void)
             store_whole = 0;
         }
         renewed = (uint32_t)store_renew();
+#ifdef PREV_N
+        renewed |= (uint32_t)store_rebank();
+#endif
         voice = app.voice;
         memcpy(play.pat, store.pat, sizeof play.pat);
         for (i = 0; i < SEQ_PATTERNS; i++) {
@@ -1542,7 +1739,7 @@ static void app_init(void)
             if (trk[t].s.used)            /* (one not in use stays as it was kept: nothing to write again) */
                 syn_tidy(trk[t].s.patch);
             if (trk[t].s.used)
-                trk[t].voice = place_named(trk[t].voice, trk[t].s.patch);
+                trk[t].voice = place_named(trk[t].voice, &trk[t].s);
             if (((store.trk.own >> t) & 1u) && trk[t].s.used && t != play.pattern) {
                 play.own |= (uint8_t)(1u << t);
                 trk_sound(t);
@@ -1550,13 +1747,14 @@ static void app_init(void)
         }
     }
     seq_relen();
+    keys_load();                          /* the keys as they were learnt */
     app_load(store.magic == STORE_MAGIC ? voice : 0);
     if (store.magic == STORE_MAGIC && store.trk.magic == TRK_MAGIC && store.trk.spare[0] == 1u &&
         store.trk.t[play.pattern].s.used == 1u) {   /* the sound that was in the hands, as it was (not only its place's) */
         kept_t e;
         memcpy(&e, &store.trk.t[play.pattern], sizeof e);
         syn_tidy(e.s.patch);
-        e.voice = place_named(e.voice, e.s.patch);
+        e.voice = place_named(e.voice, &e.s);
         if (store.sound[e.voice].used) {
             kept_to_hands(&e);
             app_env_keep();
@@ -1565,8 +1763,7 @@ static void app_init(void)
     }
     if (renewed) {                        /* (all of it as it is now, the loop that kept itself too: places have moved) */
         store_settings();
-        store_whole = 0;
-        loop_saved(!store_put(0, sizeof store));
+        store_whole = loop_saved(!store_put_moved()) != 0;
     } else if (ours) {
         loop_to_store(&stored);
     }
@@ -1986,6 +2183,22 @@ static void app_input(void)
         }
     }
     app.keys = in.keys;
+    /* PRESSURE: a held key that is leant on, to its note (synth.c) and out as that note's aftertouch: when it has
+     * moved by 2 of 127, every 15 ms at most; that it is over, at once. Not for a kit's pads, nor for keys that only
+     * feed the arpeggiator (their notes are not theirs) */
+    for (k = 0; k < NKEYS; k++) {
+        static uint8_t said[NKEYS], sent[NKEYS];
+        static uint32_t at[NKEYS];
+        uint32_t p = ((in.keys >> k) & 1u) && app.key_live[k] && !app.kit ? in.press[k] : 0u, now = hal_ms();
+        if (p != said[k]) {
+            syn.press[app.key_note[k] & 127u] = said[k] = (uint8_t)p;
+        }
+        if (p != sent[k] && (!p || ((p > sent[k] ? p - sent[k] : sent[k] - p) >= 2u && now - at[k] >= 15u))) {
+            hal_midi_out(0xA0u, app.key_note[k] & 127u, p);
+            sent[k] = (uint8_t)p;
+            at[k] = now;
+        }
+    }
 
     if (in.enc[EN_PRESET]) {              /* PRESETS: the next instrument, in the version it was last in; after them your sounds */
         app_load(preset_step(in.enc[EN_PRESET] > 0));
@@ -2234,7 +2447,7 @@ static void draw_orbit(uint32_t i, int32_t in, int32_t swing, uint16_t col)
             sine[j] = (int16_t)g_sin(j * 35791394u);
     if (l->wave && swing > 0)             /* (look_swing: the string's place now; the waves along it are in the sines) */
         far = g_sin(look.ph) / 256 * l->far * swing / 4096;
-    on = far ? 1u : 2u;                   /* (at rest half as many: an eighth of a pixel off at most) */
+    on = far && l->wave > 6u ? 1u : 2u;   /* (half as many at rest and for long waves: an eighth of a pixel off at most) */
     for (j = 0; j <= ORBIT_PTS; j += on) {
         uint32_t k = j == ORBIT_PTS ? 0 : j, q = k + ORBIT_PTS / 4u;
         int32_t out = far * (sine[w] >> 5) >> 11, u, v;
@@ -2246,7 +2459,7 @@ static void draw_orbit(uint32_t i, int32_t in, int32_t swing, uint16_t col)
             g_line16(px, py, x, y, col);
         px = x;
         py = y;
-        w += l->wave;                     /* (only where it swings: on is 1) */
+        w += l->wave * on;                /* (only where it swings) */
         if (w >= ORBIT_PTS)
             w -= ORBIT_PTS;
     }
@@ -2319,7 +2532,7 @@ static void draw_sound(void)
     uint32_t hit = app.page == PG_HOME && app.kit ? syn.last_drum : 0;
     uint8_t *p = hit ? drum[hit] : app.base, m[6];
     uint32_t alg = p[FP_ALG] & 31u, car = carriers(alg), fbop = routes(alg, m), i, j, w = syn.scope_w, trig = 0;
-    int32_t sx[6], sy[6], rad[6], peak = 0, px = 0, py = 0, fx = 0, fy = 0, x, y;
+    int32_t sx[6], sy[6], rad[6], peak = 0, x, y;
     /* PRESETS chose this sound a moment ago: how far it has arrived, 0..256 over 0.3 s, fast first */
     int32_t since = app.pre_t0 ? (int32_t)(hal_ms() - app.pre_t0) : 100000, in = since < 300 ? since * 256 / 300 : 256;
     in = 256 - (((256 - in) * (256 - in)) >> 8);
@@ -2333,6 +2546,11 @@ static void draw_sound(void)
     shape = look.now->shape;
     tie = look.now == &LOOK_PLAIN ? C_TIE : look_dim(shape, 8);
     draw_orbits(in, hear);
+    if (look.now->halo && look.most > 8) {   /* a glow round the middle: three rings, wider and brighter as it gets loud */
+        int32_t far = PIC_R + 6 + look.now->halo * look.most / 256 + g_sin(hal_ms() * 1717987u) / 10923;
+        for (j = 0; j < 3u; j++)
+            g_circle(PIC_CX, orb.cy, far - (int32_t)j * 4, look_dim(j & 1u ? hear : shape, look.most * (4 + (int32_t)j * 3) / 256));
+    }
     for (j = 0; j < STRIKES; j++)         /* a bell: every note a ring that widens and fades */
         if (look.now->ring == 1u && look.strike[j]) {
             int32_t age = (int32_t)(hal_ms() - look.strike[j]);
@@ -2346,7 +2564,7 @@ static void draw_sound(void)
             lvl = clampi(lvl + app.tone / 2, 0, 99);   /* (TONE moves the modulators: shown roughly) */
         /* OP 1 top left, the others after it; HOME left alone: they go round */
         {
-            uint32_t at = (uint32_t)(i * 0x2AAAAAAAu - 0x15555555u) + orb.turn + (uint32_t)app.swing + look.turn;
+            uint32_t at = (uint32_t)(i * 0x2AAAAAAAu - 0x15555555u) + orb.turn + (uint32_t)app.swing + look.turn + look_wow(hal_ms());
             orbit_at(i, at, in, look_hop(hal_ms()) + look_swing(at, look.loud[i]), &sx[i], &sy[i]);
             for (j = 1; look.now->tail && ((car >> i) & 1u) && j < 24u; j++) {   /* a tail along its orbit, as long as it is loud */
                 int32_t a = look.loud[i] * 15 / 256 - (int32_t)j * 15 / 24;
@@ -2477,31 +2695,37 @@ static void draw_sound(void)
             ceiling = peak;
         if (ceiling < 2000)
             ceiling = 2000;
-        for (i = 0; i <= PIC_PTS; i++) {
-            uint32_t k = i % PIC_PTS, edge = k < PIC_PTS - k ? k : PIC_PTS - k;
-            int32_t a = snap[trig + 2u * k] * PIC_AMP / ceiling;
-            if (edge < 8u)
-                a = a * (int32_t)edge / 8;
-            g_polar(PIC_CX, orb.cy, PIC_R + a, (0xFFFFFFFFu / PIC_PTS) * k, &x, &y);
-            if (!i) {
-                fx = x;
-                fy = y;
-            } else if (i == PIC_PTS) {
-                x = fx;
-                y = fy;
+        {                                 /* (two lines three quarters of a pixel apart, a sixteenth of a pixel fine: 2 px, soft) */
+            int32_t qx[2] = {0, 0}, qy[2] = {0, 0}, gx[2] = {0, 0}, gy[2] = {0, 0}, w2;
+            for (i = 0; i <= PIC_PTS; i++) {
+                uint32_t k = i % PIC_PTS, edge = k < PIC_PTS - k ? k : PIC_PTS - k, ph = (0xFFFFFFFFu / PIC_PTS) * k;
+                int32_t a = snap[trig + 2u * k] * (PIC_AMP * 16) / ceiling, sn = g_sin(ph), cs = g_sin(ph + 0x40000000u);
+                /* under a pixel it stays a circle, as it did when it was drawn on whole pixels: what is left of a
+                 * sound that has died away must not keep the ring, and with it the screen, busy */
+                a = a > 16 ? (a - 16) * 9 / 8 : a < -16 ? (a + 16) * 9 / 8 : 0;
+                if (edge < 8u)
+                    a = a * (int32_t)edge / 8;
+                for (w2 = 0; w2 < 2; w2++) {
+                    int32_t r = PIC_R * 16 + a - 6 + w2 * 12, x16 = PIC_CX * 16 + ((sn * r + 16384) >> 15), y16 = orb.cy * 16 - ((cs * r + 16384) >> 15);
+                    if (!i) {
+                        gx[w2] = x16;
+                        gy[w2] = y16;
+                    } else if (i == PIC_PTS) {
+                        x16 = gx[w2];
+                        y16 = gy[w2];
+                    }
+                    if (i)
+                        g_line16(qx[w2], qy[w2], x16, y16, c);
+                    qx[w2] = x16;
+                    qy[w2] = y16;
+                }
             }
-            if (i) {
-                g_line(px, py, x, y, c);
-                g_line(px + 1, py, x + 1, y, c);
-            }
-            px = x;
-            py = y;
         }
     }
     if (since < 800) {                    /* the place's number in the ring while the sound arrives, then fading */
         char nb[8];
         g_int(nb, voice_number());
-        g_text_mid(PIC_CX + 1, orb.cy, voice_number() < 100 ? &font_m : &font_s, nb, since < 550 ? C_WHITE : since < 680 ? C_GREY : C_DARK);   /* (the ring is 2 px thick, to the right) */
+        g_text_mid(PIC_CX, orb.cy, voice_number() < 100 ? &font_m : &font_s, nb, since < 550 ? C_WHITE : since < 680 ? C_GREY : C_DARK);
     }
     if (app.page == PG_EDIT)
         draw_op_title();
@@ -3387,6 +3611,7 @@ static void app_tick(void)
     app_input();
     app_guard();
     loop_tick();
+    keys_keep();
     app_leds();
     if (hal_ms() - app.drawn >= 22u) {    /* a frame every other tick (15 ms): about 30 a second; one that takes longer than a */
         uint32_t t0 = app.drawn = hal_ms();   /* tick is followed by the next at the next tick, not the one after */

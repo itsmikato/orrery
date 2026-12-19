@@ -18,10 +18,12 @@ typedef struct {
     uint8_t vel;                          /* how hard it was struck (for MIDI out, when a held note moves) */
     int32_t pitch;                        /* where the note's pitch is now: 1/16 semitone, Q8 (GLIDE moves it to the note) */
     int32_t rel_from[6];                  /* each envelope's level when the key was let go (for the screen) */
+    int32_t lean;                         /* the pressure on its key, smoothed: 0 .. 127 << 8 */
 } syn_voice_t;
 
 static struct {
     uint8_t patch[FP_SIZE];               /* what the keys sound with (part 0): the edited patch with the macros applied */
+    uint8_t press[128], press_all;        /* the pressure on the keys' notes (a key leant on, MIDI's aftertouch), on all of them (MIDI's channel pressure) */
     struct { uint8_t patch[FP_SIZE]; int32_t tone; fm6_lfo_t lfo; } track[SYN_TRACKS];   /* parts 1..: the tracks' sounds */
     uint8_t next[FP_SIZE];                /* another sound was chosen: what sounds once the notes of the one before are out */
     int32_t next_tone;
@@ -214,6 +216,8 @@ static void syn_move(uint32_t from, uint32_t to)
         if (syn.v[i].n.live && syn.v[i].held && syn.v[i].note == from && !syn.v[i].drum_pitch) {
             syn.v[i].pitch += ((int32_t)to - (int32_t)from) * 16 * 256;
             syn.v[i].note = (uint8_t)to;
+            syn.press[to & 127u] = syn.press[from & 127u];
+            syn.press[from & 127u] = 0;
             hal_midi_out(0x80u, from & 127u, 0);   /* (outside, the old note ends and the new one starts) */
             hal_midi_out(0x90u, to & 127u, syn.v[i].vel);
         }
@@ -274,6 +278,27 @@ static int syn_mono(uint32_t note, uint32_t vel)
         return 1;
     }
     return 0;                             /* the last key: an ordinary release */
+}
+
+/* How much a sound answers to how hard it is played: every operator listens SYN_TOUCH steps (of the DX7's 0..7) more
+ * than its sound says. The sounds were made with 1 to 4, which is 2 to 5 dB between a light and a hard press on these
+ * keys: hardly felt (issue 1). With 2 more it is about twice that, and the modulators open as much: harder is brighter.
+ * An operator that does not listen at all stays so (an organ plays one loudness). A press of 100, what the keys were
+ * before they felt anything, sounds as it did. Called right after fm6_note_init:
+ * the envelope has not moved yet, so its first stage is set again from the new level */
+#define SYN_TOUCH 2
+static void syn_touch(fm6_note_t *n, const uint8_t *p, int32_t vel)
+{
+    uint32_t k;
+    for (k = 0; k < 6u; k++) {
+        const uint8_t *op = p + k * FP_OP;
+        int32_t more = !op[FP_KVS] ? 0 : op[FP_KVS] + SYN_TOUCH > 7 ? 7 : op[FP_KVS] + SYN_TOUCH;
+        int32_t ol = n->env[k].outlevel + fm6_scale_vel(vel, more) - fm6_scale_vel(vel, op[FP_KVS]);
+        if (ol == n->env[k].outlevel)
+            continue;
+        n->env[k].outlevel = (int16_t)(ol < 0 ? 0 : ol);
+        fm6_env_advance(&n->env[k], op, 0);
+    }
 }
 
 /* a note of a part starts (vel 1..127) or is let go (vel 0), in the sound only. GLIDE and its one note at a
@@ -338,6 +363,7 @@ static void syn_play_part(uint32_t part, uint32_t note, uint32_t vel)
     v->drum_id = (uint8_t)id;
     v->drum_pitch = kit ? (uint8_t)pitch : 0;
     fm6_note_init(&v->n, p, (int32_t)pitch + p[FP_TRNSP] - 24, (int32_t)vel, !was_live);
+    syn_touch(&v->n, p, (int32_t)vel);
     fm6_lfo_key(part ? &syn.track[part - 1u].lfo : &syn.lfo);
     v->note = (uint8_t)note;
     v->part = (uint8_t)part;
@@ -350,6 +376,7 @@ static void syn_play_part(uint32_t part, uint32_t note, uint32_t vel)
     v->held = 1;
     v->born = ++syn.clock;
     v->vel = (uint8_t)vel;
+    v->lean = 0;
 }
 static void syn_play(uint32_t note, uint32_t vel) { syn_play_part(0, note, vel); }
 
@@ -462,6 +489,14 @@ static struct {
     uint32_t shared;                                  /* parts the second core took last block (bits; for the tests) */
 } blk;
 
+/* how far (Q24 of an octave) a note leant on by lean (0 .. 127 << 8) is off its pitch when the LFO stands at lv
+ * (0 .. 1, Q24), in a sound whose LFO moves the pitch by depth (0..99): with all of it 8 + depth / 4 cents each way
+ * (it was 25 + depth / 2 when a firm lean was half of it, about 12 cents: a bit much, Mika on the FM-1, 2026-12-19) */
+static int32_t syn_lean_pitch(int32_t lv, int32_t lean, uint32_t depth)
+{
+    return (((lv - (1 << 23)) >> 9) * ((lean * (int32_t)(8u + depth / 4u)) >> 8)) / 149;
+}
+
 /* part `part`: its notes into its stretch of blk.mix, then through its own effects into sum */
 static void syn_part(uint32_t part, fx_sum_t *sum)
 {
@@ -487,7 +522,19 @@ static void syn_part(uint32_t part, fx_sum_t *sum)
         }
         lf = fm6_note_logfreq((v->drum_pitch ? v->drum_pitch * 16 : v->pitch >> 8) + (p[FP_TRNSP] - 24) * 16,
                               ((v->pitch & 255) >> 4) + syn.tune * 2366 / 1000);   /* (a cent: 2.366 / 4096) */
-        if (fm6_note_compute(&v->n, p, bus, blk.lv[part], blk.ld[part], lf, alg, p[FP_FB] & 7, DT, tone << 16)) {
+        /* PRESSURE: a key leant on while it sounds (the keys' part, not a drum). The note wavers at the sound's own
+         * LFO, 8 cents each way with all of it and more the more the sound's LFO already moves the pitch (to 32),
+         * whatever the LFO's delay; and its modulators open by up to 6 dB: brighter. No knob: it does this on
+         * every sound. ~12 ms to follow (a block is 1.45 ms) */
+        {
+            int32_t want = part || v->drum_id ? 0 : (syn.press[v->note & 127u] > syn.press_all ? syn.press[v->note & 127u] : syn.press_all) << 8;
+            v->lean += (want - v->lean) / 8;
+            if (v->lean < 8 && !want)
+                v->lean = 0;
+        }
+        if (v->lean)
+            lf += syn_lean_pitch(blk.lv[part], v->lean, p[FP_LPMD] % 100u);
+        if (fm6_note_compute(&v->n, p, bus, blk.lv[part], blk.ld[part], lf, alg, p[FP_FB] & 7, DT, (tone << 16) + v->lean * 516)) {
             /* another sound for the keys (syn_cut): their notes out over this block; 256 at the start, down by one a sample */
             int32_t g = (int32_t)syn.cut * 32, fade = syn.cut && !part;
             for (k = 0; k < FM6_N; k++) {
@@ -526,7 +573,7 @@ static uint32_t syn_split(uint32_t sounding)
 {
     uint32_t cost[1 + SYN_TRACKS], own = 20, all = 0, best = 0, lo, m, t, e, i;
     for (t = 0; t <= SYN_TRACKS; t++) {
-        const uint8_t *on = t ? fx.ton[t - 1u] : fx.on;
+        const uint8_t *on = t ? fx.ton[t - 1u] : fx.lon;
         cost[t] = 0;
         if (!((sounding >> t) & 1u) && t)
             continue;
@@ -535,7 +582,7 @@ static uint32_t syn_split(uint32_t sounding)
         cost[t] += (on[FX_DIST] ? 6u : 0u) + (on[FX_FILTER] ? 10u : 0u) + (on[FX_PHASER] ? 10u : 0u);
     }
     for (t = 0; t < FX_PARTS; t++) {
-        const uint8_t *on = t ? fx.ton[t - 1u] : fx.on;
+        const uint8_t *on = t ? fx.ton[t - 1u] : fx.lon;
         e = (on[FX_CHORUS] ? 13u : 0u) + (on[FX_DELAY] ? 14u : 0u) + (on[FX_REVERB] ? 30u : 0u);
         own = own > 20u + e ? own : 20u + e;          /* (a shared effect runs once, whoever has it on) */
     }
@@ -571,6 +618,7 @@ static void syn_render(int32_t *out)
             syn_event(syn.q[syn.q_r].note, syn.q[syn.q_r].vel);
         syn.q_r = (uint8_t)((syn.q_r + 1u) % 32u);
     }
+    fx_begin();
     for (i = 0; i < SYN_VOICES; i++)      /* each part's LFO, once a block: the keys' always, a track's while it sounds */
         if (syn.v[i].n.live)
             sounding |= 1u << syn.v[i].part;

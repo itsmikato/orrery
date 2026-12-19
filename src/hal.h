@@ -5,7 +5,7 @@
 #define HAL_H
 #include <stdint.h>
 
-#define ORRERY_VERSION "1.3.0"              /* shown under the name at start-up */
+#define ORRERY_VERSION "1.4.0"              /* shown under the name at start-up */
 #define SCR_W 240
 #define SCR_H 240
 #define AUDIO_FS 44100
@@ -25,6 +25,7 @@ typedef struct {
     uint32_t battery;                     /* 0 (nearly empty) .. 3 (full) */
     uint32_t usb_power;                   /* 1: a computer is connected and powers it */
     uint8_t vel[NKEYS];                   /* how hard key k was struck (1..127), on the call that first says it is down */
+    uint8_t press[NKEYS];                 /* how hard key k is leant on while it is held (0..127; the top keys: 0) */
 } hal_input_t;
 
 /* provided by the backend */
@@ -47,6 +48,13 @@ static uint32_t keep_stat[4];             /* the backend counts: pages written, 
 static int hal_keep_read(void *dst, uint32_t off, uint32_t n);
 static int hal_keep_prog(uint32_t off, const uint8_t *src);
 static int hal_keep_erase(uint32_t off);
+/* what the keys have learnt (src/app.c, keys_keep): one sector of flash more, KEYS_SIZE bytes, as flash is too: a page
+ * of 256 bytes into erased flash (takes the sound a moment), all of it erased at once (stops the sound). 0 when done.
+ * Main loop only; src is in RAM */
+#define KEYS_SIZE 0x1000u
+static int hal_keys_read(void *dst, uint32_t off, uint32_t n);
+static int hal_keys_prog(uint32_t off, const uint8_t *src);
+static int hal_keys_erase(void);
 #define LED_PLAY_GREEN 14u                 /* in hal_leds' buttons: PLAY's second light, the green one (bit B_PLAY: its red one) */
 #define LED_PLAY_BREATH 15u                /* ... the green one breathing: slowly up and down, where the hardware can */
 static void hal_leds(uint32_t buttons, uint32_t keys);
