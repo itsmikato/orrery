@@ -12,7 +12,8 @@
  *   FX    three values of the effect SELECT picks (six in a chain); SEL switches it on and off
  *   ARP   MODE OCTAVES RATE GATE       the arpeggiator: the button turns it on, again off
  *   SEQ   PATTERN RATE GATE LENGTH     the sequencer: the button turns it on, again off; PLAY, REC
- *   GLO   TEMPO SWING GLIDE TRANSPOSE  the instrument, whatever the sound (GLIDE on: one note at a time)
+ *   GLO   TEMPO SWING GLIDE TRANSPOSE  the instrument, whatever the sound (GLIDE on: one note at a time); SELECT: TOUCH,
+ *                                      how the keys feel (LIGHT MEDIUM HEAVY, FIXED: every note as loud)
  * On every page: PRESETS the sound, ALGORITHM the algorithm (its picture shown for a second where the page
  * has another), OCT- / OCT+ the keys' octave (both: back to the middle; shown for a second). SELECT picks which one a page is
  * about (the operator, the step); SEL switches that one off and on (ARP: HOLD, the keys collect notes; again,
@@ -55,6 +56,7 @@ static const value_t VALUES[NVALUES] = {
 static void draw_sound(void);
 static void app_track(uint32_t to);
 static void app_say(const char *word, uint16_t col);
+static const char *const FEEL_NAME[TOUCH_FEELS] = {"LIGHT", "MEDIUM", "HEAVY", "FIXED"};   /* the TOUCH setting */
 static void draw_env(void);
 static void draw_lfo(void);
 static void draw_glo(void);
@@ -598,28 +600,33 @@ static struct { uint32_t looked, hash, seen_hash, changed, first, begun, erased;
  * whole sector erased and written again: power lost in that moment takes the stored tracks with it), so it has a
  * sector of flash of its own (hal_keys_*): a record is one page, written into erased flash after the one before it,
  * and the newest one whose sum is right counts. Sixteen fit; then the sector is erased and it starts again (power
- * lost just then: the keys start as new ones, nothing else). A page takes the sound 2 ms and an erase stops it for a
+ * lost just then: the keys start as new ones, nothing else). The TOUCH setting is in it too (another one is
+ * written without waiting for KEYS_EVERY, once). A page takes the sound 2 ms and an erase stops it for a
  * moment: only when nothing plays, nothing is held, nothing has been heard or touched for KEYS_QUIET, no loop is
  * being kept, no computer records and none has sent anything for as long (a backup, sounds: a write stops the cable
  * for a moment); when a key has moved by KEYS_BY steps (two counts each) from what the flash
  * has; KEYS_EVERY apart at least. */
-#define KEYS_MAGIC 0x3159454Bu            /* "KEY1" */
+#define KEYS_MAGIC 0x3259454Bu            /* "KEY2" */
+#define KEYS1_MAGIC 0x3159454Bu           /* "KEY1": up to 1.4.0, without the setting */
 #define KEYS_PAGES (KEYS_SIZE / 256u)
 #define KEYS_QUIET 4000u
 #define KEYS_EVERY 60000u
 #define KEYS_BY 6u
-typedef struct { uint32_t magic, seq; uint8_t firm[TOUCH_TOP0]; uint32_t crc; } keys_rec_t;
+typedef struct { uint32_t magic, seq; uint8_t firm[TOUCH_TOP0]; uint32_t crc; } keys1_rec_t;
+typedef struct { uint32_t magic, seq; uint8_t firm[TOUCH_TOP0]; uint8_t feel, spare[3]; uint32_t crc; } keys_rec_t;
 static struct {
     uint32_t seq, last, writes, erases;
     uint32_t cable;                       /* when a computer last sent something of ours: a backup or sounds may be under way */
     uint8_t have, page, dead;             /* a record was found; the next page to write (KEYS_PAGES: none is erased); the flash failed */
-    uint8_t firm[TOUCH_TOP0];             /* as the flash has them */
+    uint8_t firm[TOUCH_TOP0], feel;       /* as the flash has them, and the setting */
+    uint8_t tried;                        /* the setting last written, whether the flash took it or not */
     uint8_t buf[256] __attribute__((aligned(4)));
 } keys;
 static void keys_load(void)
 {
     keys_rec_t r;
-    uint32_t p, i, used = 0;
+    keys1_rec_t r1;
+    uint32_t p, i, used = 0, old = 0, sum = 0;
     memset(&keys, 0, sizeof keys);
     keys.cable = hal_ms() | 1u;
     for (p = 0; p < KEYS_PAGES; p++) {
@@ -633,13 +640,24 @@ static void keys_load(void)
             continue;
         used = p + 1u;                    /* (written after the last page with anything in it, whatever that is) */
         memcpy(&r, keys.buf, sizeof r);
-        if (r.magic != KEYS_MAGIC || r.crc != keep_crc(0, &r, sizeof r - sizeof r.crc) || (keys.have && (int32_t)(r.seq - keys.seq) <= 0))
+        memcpy(&r1, keys.buf, sizeof r1);
+        if (r.magic == KEYS1_MAGIC ? r1.crc != keep_crc(0, &r1, sizeof r1 - sizeof r1.crc) :
+                                     r.magic != KEYS_MAGIC || r.crc != keep_crc(0, &r, sizeof r - sizeof r.crc) || r.feel >= TOUCH_FEELS)
+            continue;
+        if (keys.have && (int32_t)(r.seq - keys.seq) <= 0)
             continue;
         keys.have = 1;
+        old = r.magic == KEYS1_MAGIC;
+        keys.feel = old ? FEEL_MEDIUM : r.feel;
         keys.seq = r.seq;
         memcpy(keys.firm, r.firm, sizeof keys.firm);
     }
     keys.page = (uint8_t)used;
+    /* one without the setting: keys that had learnt soft playing keep it, as LIGHT */
+    for (i = 0; i < TOUCH_TOP0; i++)
+        sum += TOUCH_FIRM_LO + 2u * keys.firm[i];
+    touch_set_feel(!keys.have ? FEEL_MEDIUM : old && sum > (TOUCH_FIRM[FEEL_LIGHT] + TOUCH_FIRM[FEEL_MEDIUM]) / 2u * TOUCH_TOP0 ? FEEL_LIGHT : keys.feel);
+    keys.feel = keys.tried = touch_feel;
     for (i = 0; i < TOUCH_TOP0; i++) {
         if (keys.have)
             touch_set(i, keys.firm[i]);
@@ -647,21 +665,34 @@ static void keys_load(void)
             keys.firm[i] = (uint8_t)touch_get(i);
     }
 }
+static void keys_write(void);
 static void keys_keep(void)
 {
     uint32_t now = hal_ms(), k, moved = 0;
-    keys_rec_t r;
     if (keys.dead || play.playing || app.keys || keep.busy || hal_recorded() || app.reset_watch ||
         (int32_t)(now - app.loud_ms) <= (int32_t)KEYS_QUIET || (int32_t)(now - app.touched) <= (int32_t)KEYS_QUIET ||
-        (int32_t)(now - keys.cable) <= (int32_t)KEYS_QUIET || (keys.last && now - keys.last < KEYS_EVERY))
+        (int32_t)(now - keys.cable) <= (int32_t)KEYS_QUIET || (keys.last && now - keys.last < KEYS_EVERY && touch_feel == keys.tried))
         return;
+    moved = touch_feel != keys.feel;
     for (k = 0; k < TOUCH_TOP0 && !moved; k++) {
         uint32_t a = touch_get(k), b = keys.firm[k];
         moved = (a > b ? a - b : b - a) >= KEYS_BY;
     }
-    if (!moved)
-        return;
-    keys.last = now | 1u;
+    if (moved)
+        keys_write();
+}
+/* SAVE: the TOUCH setting with it, at once: while a computer records keys_keep would wait for good */
+static void keys_save(void)
+{
+    if (!keys.dead && touch_feel != keys.feel)
+        keys_write();
+}
+static void keys_write(void)
+{
+    keys_rec_t r;
+    uint32_t k;
+    keys.last = hal_ms() | 1u;
+    keys.tried = touch_feel;
     if (keys.page >= KEYS_PAGES) {        /* full, or something else lies there: erased, and from its start */
         keys.erases++;
         if (hal_keys_erase()) {
@@ -670,7 +701,9 @@ static void keys_keep(void)
         }
         keys.page = 0;
     }
+    memset(&r, 0, sizeof r);
     r.magic = KEYS_MAGIC;
+    r.feel = touch_feel;
     r.seq = keys.seq + 1u;
     for (k = 0; k < TOUCH_TOP0; k++)
         r.firm[k] = (uint8_t)touch_get(k);
@@ -684,6 +717,7 @@ static void keys_keep(void)
     keys.seq = r.seq;
     keys.have = 1;
     memcpy(keys.firm, r.firm, sizeof keys.firm);
+    keys.feel = r.feel;
 }
 
 /* a computer records, and somebody may be playing: for LOOP_REC_QUIET nothing heard, no key, nothing touched, nothing
@@ -1429,14 +1463,15 @@ static void app_sysex(const uint8_t *p, uint32_t n)
             hal_sysex_out(r, sizeof r);
             break;
         }
-        if (n == 6u && p[5] == 0x74u) {   /* where each lower key's firm presses land, as it has learnt it (touch.c): two sevens each */
-            static uint8_t r[6 + 2 * TOUCH_TOP0];
+        if (n == 6u && p[5] == 0x74u) {   /* where each lower key's firm presses land, as it has learnt it (touch.c): two sevens each; the TOUCH setting */
+            static uint8_t r[7 + 2 * TOUCH_TOP0];
             r[0] = 0x7D; r[1] = 'o'; r[2] = 'r'; r[3] = 'b'; r[4] = 0x7D;
             r[5] = p[5];
             for (i = 0; i < TOUCH_TOP0; i++) {
                 r[6 + 2 * i] = (uint8_t)(touch_firm(i) >> 7);
                 r[7 + 2 * i] = (uint8_t)(touch_firm(i) & 127u);
             }
+            r[6 + 2 * TOUCH_TOP0] = touch_feel;
             hal_sysex_out(r, sizeof r);
             break;
         }
@@ -1963,6 +1998,7 @@ static void app_input(void)
         app.save_t0 = hal_ms() | 2u;
     } else if (app.save_t0 != 1u && !app.reset_watch && (int32_t)(hal_ms() - app.save_t0) > 700) {   /* (held since switching on: that is the factory reset) */
         app.save_t0 = 1;
+        keys_save();
         if (app.page == PG_SEQ) {
             store_settings();
             if (loop_saved(!store_put(0, (uint32_t)((uint8_t *)store.sound - (uint8_t *)&store)) &&
@@ -2088,6 +2124,12 @@ static void app_input(void)
     }
     if (in.enc[EN_SELECT] && app.page == PG_FX)
         app.fx_sel = (uint8_t)clampi(app.fx_sel + (in.enc[EN_SELECT] > 0 ? 1 : -1), 0, FX_N - 1);
+    if (in.enc[EN_SELECT] && app.page == PG_GLO) {   /* how the keys feel; it keeps itself (keys_keep) */
+        uint32_t to = (uint32_t)clampi((int32_t)touch_feel + (in.enc[EN_SELECT] > 0 ? 1 : -1), 0, (int32_t)TOUCH_FEELS - 1);
+        if (to != touch_feel)
+            touch_set_feel(to);
+        app_say(FEEL_NAME[touch_feel], C_WHITE);
+    }
     if (pressed & (1u << B_SEL)) {
         if (app.page == PG_FX) {
             fx.on[app.fx_sel] ^= 1u;
@@ -3427,6 +3469,8 @@ static void app_draw(void)
         i = (uint32_t)g_text((int32_t)i, Y_FOOT, &font_s, app.note, C_ORANGE) + 8u;
     if (app.page == PG_SEQ && play.playing)
         g_text((int32_t)i, Y_FOOT, &font_s, "PLAY", C_WHITE);
+    if (app.page == PG_GLO && i == 8u)    /* what SELECT turns here */
+        g_text(g_text(8, Y_FOOT, &font_s, "TOUCH ", C_GREY), Y_FOOT, &font_s, FEEL_NAME[touch_feel], C_WHITE);
 right:
     if (app.voice < INSTR_N && app.page == PG_HOME && i == 8u)   /* the instrument's versions (ALGORITHM): a dot each, the one it is in full */
         for (i = 0; i < INSTR_VER; i++) {

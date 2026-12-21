@@ -1729,6 +1729,14 @@ for (const full of [false, true]) {
   assert.equal(hold(640, 20), 0, "lighter than it sat: none, and that is the rest now");
   assert.ok(hold(560, 30) > some / 3, "leant on again from there: counted from the new rest");
   assert.equal(e.web_test_pressure(3, ms, 0), 0, "let go");
+  // leant on once the key has settled (250 ms): felt, a soft landing too; a key that only settles, however slowly: not
+  { const lean = (k, d, n) => { let p = 0; for (let i = 0; i < n; i++) { e.web_test_touch(k, 300, PLAIN); e.web_test_touch(k, d(i), DRIVEN); ms += 5; p = Math.max(p, e.web_test_pressure(k, ms, 1)); } return p; };
+    const later = lean(4, (i) => 850 - Math.min(150, Math.max(0, i - 52) * 5), 140); e.web_test_pressure(4, ms, 0);
+    assert.ok(later > 60, "leant on 260 ms after a soft landing: felt, " + later);
+    assert.equal(lean(5, (i) => 640 - Math.min(20, i), 100), 0, "a key that only settles: nothing"); e.web_test_pressure(5, ms, 0);
+    const slow = lean(6, (i) => 700 - Math.min(80, 2 * i), 140); e.web_test_pressure(6, ms, 0);
+    assert.ok(slow <= 2, "one that settles slowly and far: next to nothing, it does not swell by itself, " + slow);
+    console.log("leant on after a soft landing: " + later + ", a slow landing: " + slow); }
   assert.equal(e.web_test_pressure(22, ms, 1), 0, "a top key has none");
   // what it does to a note: 15 cents each way with all of it, more in a sound whose LFO moves the pitch; none without
   const cents = (q) => q * 1200 / (1 << 24);
@@ -1758,6 +1766,37 @@ for (const full of [false, true]) {
   assert.ok(byNote > 3, "aftertouch from outside: brighter, by " + byNote.toFixed(1) + " dB");
   const byAll = await brighter((x, go, on) => { x.web_midi(0x90, 60, 100); go(600); if (on) x.web_midi(0xD0, 127, 0); go(100); });
   assert.ok(byAll > 3, "channel pressure: brighter, by " + byAll.toFixed(1) + " dB");
+  // a soft note answers to it too, more than a hard one (issue 1), and does not crackle while the pressure moves
+  {
+    const x = (await WebAssembly.instantiate(wasm, {})).instance.exports; x._initialize?.(); x.web_boot();
+    const take = (ms) => { const o = []; for (let k = 0; k < ms * 44.1 / 128; k++) { x.web_render(128); o.push(...new Float32Array(x.memory.buffer, x.web_out_l(), 128)); } return o; };
+    const rms = (o) => 10 * Math.log10(o.reduce((a, v) => a + v * v, 0) / o.length + 1e-14);
+    const bend = (o) => { let m = 0; for (let i = 2; i < o.length; i++) m = Math.max(m, Math.abs(o[i] - 2 * o[i - 1] + o[i - 2])); return m; };
+    take(2600); x.web_midi(0xC0, 0, 0); take(300);   // (an electric piano)
+    const up = {};
+    for (const v of [45, 120]) {
+      x.web_midi(0x90, 60, v); take(200); const plain = rms(take(200)); x.web_midi(0x80, 60, 0); take(900);
+      x.web_midi(0x90, 60, v); take(150); x.web_midi(0xA0, 60, 127); const on = take(50), held = take(200);
+      up[v] = rms(held) - plain;
+      assert.ok(bend(on) < 2 * bend(held), "no crackle as the pressure comes on: " + bend(on).toFixed(4) + " " + bend(held).toFixed(4));
+      x.web_midi(0x80, 60, 0); take(900);
+    }
+    // let go, a leant-on note rings out from where it was; played again while it sounds, no step in the wave
+    const tail = {};
+    for (const lean of [0, 127]) {                   // (as the same note does that nobody leant on)
+      x.web_midi(0x90, 60, 45); take(900); x.web_midi(0xA0, 60, lean); take(300);
+      const full = rms(take(60)); x.web_midi(0x80, 60, 0); take(15); tail[lean] = rms(take(40)) - full; take(1500);
+    }
+    assert.ok(tail[127] > tail[0] - 3, "let go: its tail goes on from there: " + JSON.stringify(tail));
+    for (const p of [0, 35]) {
+      x.web_midi(0xC0, p, 0); take(600); x.web_midi(0x90, 60, 45); take(300); x.web_midi(0xA0, 60, 127); const held = bend(take(200));
+      x.web_midi(0x90, 60, 45); const again = bend(take(10));
+      assert.ok(again < 4 * held, "struck again while leant on: no step, " + again.toFixed(4) + " " + held.toFixed(4));
+      x.web_midi(0x80, 60, 0); take(900);
+    }
+    console.log(`leant on: a soft note ${up[45].toFixed(1)} dB louder, a hard one ${up[120].toFixed(1)}`);
+    assert.ok(up[45] > 4 && up[45] > up[120] + 2 && up[120] > -1.5 && up[120] < 4, "a soft note gains the most: " + JSON.stringify(up));
+  }
   const other = await brighter((x, go, on) => { x.web_midi(0x90, 60, 100); go(600); if (on) x.web_midi(0xA0, 61, 127); go(100); });
   assert.equal(other, 0, "aftertouch on another note: this one as it was");
   e.web_midi(0xC0, 40, 0); run(300);
@@ -1847,28 +1886,38 @@ for (const full of [false, true]) {
     const first = hit(10, 560);
     assert.ok(first >= 116 && first <= 122, "a press as firm as that plays about 119: " + first);
     assert.equal(hit(11, 500), 127, "and one clearly firmer all of it");
-    // key 12 reads lighter: its firm presses land at 680, its medium ones at 790; key 13 firmer: 480 and 600
-    const before = hit(12, 680);
-    for (let i = 0; i < 3; i++) hit(12, 790);
-    assert.ok(ex.web_test_touch_firm(12) >= 560 && ex.web_test_touch_firm(12) < 590, "a few medium presses move it little: " + ex.web_test_touch_firm(12));
-    for (let i = 0; i < 200; i++) hit(12, i % 4 ? 790 : 680);       // a while of playing: three medium, one firm
-    for (let i = 0; i < 200; i++) hit(13, i % 4 ? 600 : 480);
-    const f12 = ex.web_test_touch_firm(12), f13 = ex.web_test_touch_firm(13);
-    assert.ok(f12 > 680 && f12 <= 720, "the lighter key has learnt its firm landing, and rests a little above it: " + f12);
-    assert.ok(f13 > 480 && f13 < 530, "the firmer key likewise: " + f13);
-    const firm12 = hit(12, 680), firm13 = hit(13, 480), mid12 = hit(12, 790), mid13 = hit(13, 600);
-    assert.ok(firm12 > before + 12, "its firm press plays as a firm one now: " + before + " -> " + firm12);
-    assert.ok(Math.abs(firm12 - firm13) <= 6 && Math.abs(mid12 - mid13) <= 12, "the two keys answer alike: firm " + firm12 + " " + firm13 + ", medium " + mid12 + " " + mid13);
-    // one stray hit does little; a few of them teach it; and it finds its way back
-    const f0 = ex.web_test_touch_firm(13); hit(13, 400);
-    assert.ok(f0 - ex.web_test_touch_firm(13) <= 33, "one very hard hit: a quarter of the way");
-    for (let i = 0; i < 10; i++) hit(13, 400);
-    assert.ok(ex.web_test_touch_firm(13) < 415, "eleven of them: learnt");
-    for (let i = 0; i < 300; i++) hit(13, 600);
-    assert.ok(ex.web_test_touch_firm(13) > 560, "and after a while of softer playing it has come back up: " + ex.web_test_touch_firm(13));
-    for (let i = 0; i < 2000; i++) hit(13, 890);
-    assert.equal(ex.web_test_touch_firm(13), 720, "never past where a firm landing can be");
-    hit(14, 200); assert.ok(ex.web_test_touch_firm(14) >= 400, "nor under it");
+    // key 13 reads firmer: its firm presses land at 490. A few teach it; one stray hit does little
+    hit(13, 400);
+    assert.ok(ex.web_test_touch_firm(13) >= 540, "one very hard hit: a quarter of the way, " + ex.web_test_touch_firm(13));
+    for (let i = 0; i < 40; i++) hit(13, i % 4 ? 600 : 490);
+    const f13 = ex.web_test_touch_firm(13);
+    assert.ok(f13 >= 488 && f13 < 500, "it has learnt its firm landing: " + f13);
+    assert.ok(Math.abs(hit(13, 490) - first) <= 3, "and that plays as a firm press does on the other keys");
+    // soft playing teaches nothing, however long (issue 1: it made every press from a medium one on 125 .. 127)
+    const steps = () => [800, 700, 640, 560].map((d) => hit(12, d));
+    const was = steps();
+    for (let i = 0; i < 2000; i++) hit(12, 690 + i % 200);
+    assert.deepEqual(steps(), was, "after two thousand soft presses every press plays as before");
+    assert.ok(was[0] < was[1] - 15 && was[1] < was[2] - 5 && was[2] < was[3] - 5 && was[1] < 100, "soft, medium and hard apart: " + was);
+    for (let i = 0; i < 100; i++) hit(14, 200);
+    assert.equal(ex.web_test_touch_firm(14), 480, "never past what the setting allows");
+    // TOUCH: LIGHT, MEDIUM, HEAVY, FIXED. Apart when new, and still apart after a lot of hard playing
+    const feel = {};
+    for (const f of [0, 1, 2]) {
+      ex.web_test_feel(f);
+      assert.equal(ex.web_test_touch_firm(14), [620, 560, 500][f], "another setting: the keys start anew");
+      feel[f] = [800, 700, 600, 520].map((d) => { const v = press(8, d); up(8); return v; });
+      for (let i = 0; i < 60; i++) hit(9, 430);
+      feel[f + 3] = [800, 700, 600, 520].map((d) => { const v = press(9, d); up(9); return v; });
+      assert.ok([...feel[f], ...feel[f + 3]].every((v) => v >= 36), "nothing is lost");
+    }
+    console.log("TOUCH light " + feel[0] + ", medium " + feel[1] + ", heavy " + feel[2] + "; after hard playing " + feel[3] + " / " + feel[4] + " / " + feel[5]);
+    for (const o of [0, 3]) for (const i of [0, 1, 2]) assert.ok(feel[o][i] > feel[o + 1][i] + 3 && feel[o + 1][i] > feel[o + 2][i] + 3, "the lighter the setting, the louder the same press");
+    ex.web_test_feel(3);
+    for (const d of [440, 600, 800, 890]) { assert.equal(press(8, d), 100, "FIXED: every press the same, at once"); up(8); }
+    { const f = ex.web_test_touch_firm(8); hit(8, 420); assert.equal(ex.web_test_touch_firm(8), f, "and nothing is learnt"); }
+    assert.equal(ex.web_test_strength(22, 0), 100, "the top keys too");
+    ex.web_test_feel(1);
   }
   // what the keys have learnt keeps itself: into a sector of its own once all is quiet, and there again after a start
   {
@@ -1885,9 +1934,9 @@ for (const full of [false, true]) {
     x.web_test_touch_init(); learn(x, 0, 650, 1);                   // (a first press inside the scale: the keys read)
     go(x, 8000);
     assert.equal(kept(x), 0, "nothing learnt worth keeping: the flash is left alone");
-    learn(x, 4, 700, 60); learn(x, 9, 470, 12);
+    learn(x, 4, 500, 12); learn(x, 9, 470, 12);
     const f4 = x.web_test_touch_firm(4), f9 = x.web_test_touch_firm(9);
-    assert.ok(f4 > 660 && f9 < 500, "learnt: " + f4 + " " + f9);
+    assert.ok(f4 < 520 && f9 < 500 && f9 < f4, "learnt: " + f4 + " " + f9);
     x.web_keys(1 << 3); go(x, 6000);
     assert.equal(kept(x), 0, "not while a key is held");
     x.web_keys(0); go(x, 2000);
@@ -1910,33 +1959,65 @@ for (const full of [false, true]) {
     assert.ok(Math.abs(y.web_test_touch_firm(4) - f4) <= 2, "the keys' start does not undo it");
     go(y, 8000);
     assert.equal(kept(y), 0, "nothing new learnt: nothing written");
-    learn(y, 15, 450, 12); go(y, 8000);
+    learn(y, 15, 450, 20); go(y, 8000);
     assert.ok(kept(y) === 1 && pages(flash(y)) === 2, "more learnt: the next page");
     // the power goes in the middle of a page: the record before it counts, and the next one goes after the broken page
-    learn(y, 16, 450, 12); y.web_test_keys_fail(1); go(y, 70000);
+    learn(y, 16, 450, 20); y.web_test_keys_fail(1); go(y, 70000);
     assert.equal(kept(y), 2, "(a page begun)");
     const cut = flash(y);
     let z = await boot2(cut); go(z, 3000);
-    assert.ok(z.web_test_touch_firm(15) < 480 && Math.abs(z.web_test_touch_firm(4) - f4) <= 2, "a page cut off: the one before it counts: " + z.web_test_touch_firm(15));
+    assert.ok(z.web_test_touch_firm(15) < 490 && Math.abs(z.web_test_touch_firm(4) - f4) <= 2, "a page cut off: the one before it counts: " + z.web_test_touch_firm(15));
     assert.equal(z.web_test_touch_firm(16), 560, "(what the broken one held is not there)");
-    z.web_test_touch_init(); learn(z, 0, 650, 1); learn(z, 16, 450, 12); go(z, 8000);
+    z.web_test_touch_init(); learn(z, 0, 650, 1); learn(z, 16, 450, 20); go(z, 8000);
     assert.ok(kept(z) === 1 && pages(flash(z)) === 4, "and the next record goes after the broken page");
     z = await boot2(flash(z)); go(z, 3000);
-    assert.ok(z.web_test_touch_firm(16) < 480 && z.web_test_touch_firm(15) < 480, "and counts after the next start");
+    assert.ok(z.web_test_touch_firm(16) < 490 && z.web_test_touch_firm(15) < 490, "and counts after the next start");
     // sixteen pages, then the sector is erased and it starts again; something else lying there is no record
     const junk = blank.slice(); for (let i = 0; i < 0x1000; i++) junk[KEYS_AT + i] = (i * 7 + 3) & 255;
     let w = await boot2(junk); go(w, 3000);
     assert.equal(w.web_test_touch_firm(4), 560, "another firmware's bytes there: the keys start as new ones");
-    w.web_test_touch_init(); learn(w, 0, 650, 1); learn(w, 4, 700, 60); go(w, 8000);
+    w.web_test_touch_init(); learn(w, 0, 650, 1); learn(w, 4, 450, 20); go(w, 8000);
     assert.ok(kept(w) === 1 && erased(w) === 1 && pages(flash(w)) === 1, "they are erased first, and the record is the first page");
     w = await boot2(flash(w)); go(w, 3000);
-    assert.ok(w.web_test_touch_firm(4) > 660, "and it counts");
+    assert.ok(w.web_test_touch_firm(4) < 490, "and it counts");
     // (a store laid out as before: SAVE and a start still work with the sector in use)
     w.web_buttons(1 << 7); go(w, 900); w.web_buttons(0); go(w, 1500);
     const saved = flash(w);
     assert.ok(saved.slice(STORE_AT, STORE_AT + 4).some(b => b !== 0xFF), "SAVE stores");
     w = await boot2(saved); go(w, 3000);
-    assert.ok(w.web_test_touch_firm(4) > 660, "the keys are still there after a SAVE and a start");
+    assert.ok(w.web_test_touch_firm(4) < 490, "the keys are still there after a SAVE and a start");
+    // the TOUCH setting: GLO, SELECT; kept with the keys, without SAVE, and not held up by a record just written
+    assert.equal(w.web_test_feel_is(), 1, "MEDIUM until it is turned");
+    w.web_buttons(1 << 5); go(w, 60); w.web_buttons(0); go(w, 60);
+    const sel = (x, d) => { x.web_enc(EN.SELECT, d); go(x, 60); return x.web_test_feel_is(); };
+    assert.deepEqual([sel(w, 1), sel(w, 1), sel(w, 1), sel(w, -1), sel(w, -1), sel(w, -1), sel(w, -1)], [2, 3, 3, 2, 1, 0, 0], "SELECT on GLO: LIGHT MEDIUM HEAVY FIXED, not round");
+    go(w, 8000);
+    assert.equal(kept(w), 1, "kept once it is quiet");
+    sel(w, 1); sel(w, 1); go(w, 8000);
+    assert.equal(kept(w), 2, "another one a moment later too, not a minute later");
+    w.web_test_keys_fail(1); sel(w, 1); go(w, 30000);
+    assert.equal(kept(w), 3, "one the flash does not take is not tried over and over");
+    w = await boot2(flash(w)); go(w, 3000);
+    assert.equal(w.web_test_feel_is(), 2, "after a start: the last one it took");
+    // SAVE takes it along at once, however busy the cable: nothing is kept by itself meanwhile
+    { const v = await boot2(flash(w)); go(v, 3000); v.web_buttons(1 << 5); go(v, 60); v.web_buttons(0); go(v, 60); sel(v, -1);
+      const ask = () => { new Uint8Array(v.memory.buffer, v.web_sysex_buf(), 6).set([0x7D, 0x6F, 0x72, 0x62, 9, 0x74]); v.web_sysex(6); };
+      for (let i = 0; i < 6; i++) { ask(); go(v, 1500); }
+      assert.equal(kept(v), 0, "a computer talks to it: not kept by itself");
+      ask(); v.web_buttons(1 << 7); go(v, 900); v.web_buttons(0); go(v, 60);
+      assert.equal(kept(v), 1, "SAVE: at once");
+      const u = await boot2(flash(v)); go(u, 3000); assert.equal(u.web_test_feel_is(), 1, "and there after a start"); }
+    w.web_buttons(1 << 4); go(w, 60); w.web_buttons(0); go(w, 60); sel(w, 1);
+    assert.equal(w.web_test_feel_is(), 2, "on another page SELECT is another thing's");
+    // a record from before the setting (KEY1): keys learnt by soft playing become LIGHT and keep what they had; others MEDIUM
+    const crc = (b) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xEDB88320 : c >>> 1; } return ~c >>> 0; };
+    for (const [firm, want, now] of [[610, 0, 610], [700, 0, 620], [570, 1, 560], [500, 1, 500]]) {
+      const nor = blank.slice(), r = Buffer.alloc(32);
+      r.writeUInt32LE(0x3159454B, 0); r.writeUInt32LE(5, 4); r.fill((firm - 400) / 2, 8, 28); r.writeUInt32LE(crc(r.subarray(0, 28)), 28);
+      nor.set(r, KEYS_AT);
+      const o = await boot2(nor); go(o, 3000);
+      assert.equal(o.web_test_feel_is(), want, "keys learnt at " + firm); assert.equal(o.web_test_touch_firm(7), now, "and what they had learnt, as far as the setting goes");
+    }
   }
   // the seven top keys: how far the line rises above its rest
   const top = (k, rise) => { for (let i = 0; i < 20; i++) ex.web_test_touch(k, 200, TOP); ex.web_test_touch_forget(k); for (let i = 0; i < 3; i++) ex.web_test_touch(k, (200 + rise) | 1024, TOP); return ex.web_test_strength(k, 0); };

@@ -21,13 +21,19 @@
 #define TOUCH_SEATED 400u                 /* below: it sits */
 #define TOUCH_LIFTED 600u                 /* above, twice running: it is open again */
 #define TOUCH_BASE 185                    /* a driven reading with no resistance: the diode and the column's driver */
-#define TOUCH_FIRM 560                    /* a firm press of a key that has not been learnt yet lands at this driven reading */
-#define TOUCH_FIRM_LO 400                 /* what a key's firm landing can be learnt as: from here */
-#define TOUCH_FIRM_HI 720                 /* ... to here (somebody who plays softly: Mika's presses read 650 .. 900) */
+#define TOUCH_FIRM_LO 400                 /* where a key's firm landing can lie at all (what is kept in the flash counts from here) */
+#define TOUCH_FIRM_BAND 80                /* a key learns to land firmer than its setting's start by so much at most */
 #define TOUCH_AT_FIRM 857                 /* a press as firm as that is this far up the scale (of 1000): it plays about 119, */
                                           /* and all of it takes a press clearly firmer (0.2 of an octave of the reading more) */
 #define TOUCH_LIGHT 896                   /* ... this high as light */
-#define TOUCH_TOP 43u                     /* the top keys: how far a firm press lifts the line above its rest */
+#define TOUCH_FEELS 4u                    /* the TOUCH setting (GLO, SELECT): */
+enum { FEEL_LIGHT, FEEL_MEDIUM, FEEL_HEAVY, FEEL_FIXED };
+/* a firm press of a key that has not been learnt yet lands at this driven reading (Mika's soft keys: 560 .. 630; pressed
+ * hard 450 .. 530); FIXED: every note TOUCH_FIXED, however it is struck */
+static const uint16_t TOUCH_FIRM[TOUCH_FEELS] = {620, 560, 500, 560};
+/* the top keys: how far a firm press lifts the line above its rest (43 measured; the others by ear, not measured) */
+static const uint8_t TOUCH_TOP[TOUCH_FEELS] = {37, 43, 50, 43};
+static uint8_t touch_feel = FEEL_MEDIUM;
 #define TOUCH_TOP0 20u                    /* the first of them */
 
 static volatile struct {
@@ -38,17 +44,24 @@ static volatile struct {
     uint16_t base16, peak;                /* a top key: the line's rest (x 16); how far above it since the press */
 } touch[NKEYS];
 static volatile uint8_t touch_reads[2];    /* the lower keys (0), the top ones (1): a press has read inside the scale */
-/* Each key its own scale (the idea is Frodhes': a key learns its firmest landing). The pills differ: the same finger
- * reads 560 on one key and 700 on its neighbour. So each lower key keeps where its firm presses land, firm8 (the
- * driven reading x 8), and its scale runs from TOUCH_LIGHT to there. Learnt from the presses themselves, once each
- * (touch_note): one that lands firmer than the key's firm landing pulls it a quarter of the way down, so it takes a
- * few of them and one stray reading does little; every other press lets it up by a 32nd of the way to where that
- * press landed. Played three medium presses to a firm one it comes to rest some 30 counts above the firm ones, on
- * every key alike; a key whose pill reads lighter, or a player who presses lightly, gets there in some fifty
- * presses, and so does a key that was once hit very hard. The app keeps them in the flash (touch_get, touch_set). (Frodhes' own floor only goes down, from 450, so it does nothing for a key that reads lighter; and
- * it is not kept when the power goes.) */
+/* Each key its own scale (the idea is Frodhes': a key learns its firmest landing). The pills differ, so each lower
+ * key keeps where its firm presses land, firm8 (the driven reading x 8), and its scale runs from TOUCH_LIGHT to there.
+ * It starts where the TOUCH setting says and learns from the presses themselves, once each (touch_note): one that
+ * lands firmer pulls it a quarter of the way there, so it takes a few of them and one stray reading does little.
+ * Softer ones change nothing. (Until 1.4.0 they let it up again: a key played softly for a while then played every
+ * press from a medium one on at 125 .. 127, issue 1. Learning both ways made it worse for Velo too, and MONK-1
+ * ships with it off. How softly somebody plays is for them to say: that is the setting.) And it stays within
+ * TOUCH_FIRM_BAND of its start, or after some hard playing all settings would be the same. Another setting: the
+ * keys start anew. The app keeps them in the flash (touch_get, touch_set). */
 static uint16_t touch_firm8[TOUCH_TOP0];
-static uint32_t touch_firm(uint32_t k) { return k < TOUCH_TOP0 && touch_firm8[k] ? touch_firm8[k] / 8u : TOUCH_FIRM; }   /* (0: not set up yet) */
+static uint32_t touch_firm(uint32_t k) { return k < TOUCH_TOP0 && touch_firm8[k] ? touch_firm8[k] / 8u : TOUCH_FIRM[touch_feel]; }   /* (0: not set up yet) */
+static void touch_set_feel(uint32_t f)
+{
+    uint32_t k;
+    touch_feel = (uint8_t)(f < TOUCH_FEELS ? f : FEEL_MEDIUM);
+    for (k = 0; k < TOUCH_TOP0; k++)
+        touch_firm8[k] = (uint16_t)(TOUCH_FIRM[touch_feel] * 8u);
+}
 #define TOUCH_TOP_READS 10u               /* the top keys: a rise this far is a reading, not the line's noise */
 
 static void touch_init(void)
@@ -57,7 +70,7 @@ static void touch_init(void)
     touch_reads[0] = touch_reads[1] = 0;
     for (k = 0; k < TOUCH_TOP0; k++)
         if (!touch_firm8[k])              /* (what the app has put there from the flash stays) */
-            touch_firm8[k] = TOUCH_FIRM * 8u;
+            touch_firm8[k] = (uint16_t)(TOUCH_FIRM[touch_feel] * 8u);
     for (k = 0; k < NKEYS; k++) {
         touch[k].v = 1023;
         touch[k].down = touch[k].set = touch[k].dn = touch[k].up = 0;
@@ -179,15 +192,17 @@ static uint32_t touch_strength(uint32_t k, int late)
                                      98, 100, 103, 105, 107, 109, 111, 113, 114, 116, 118, 120, 122, 124, 125, 127};
     static const uint8_t TOP[33] = {36, 37, 37, 39, 40, 42, 43, 45, 47, 50, 52, 54, 57, 60, 62, 65, 68,
                                     71, 74, 78, 81, 84, 88, 91, 95, 99, 103, 107, 110, 115, 119, 123, 127};
+    /* HEAVY: 36 + 91 x^0.85, more of the scale for soft and medium presses */
+    static const uint8_t HEAVY[33] = {36, 41, 45, 48, 52, 55, 58, 61, 64, 67, 70, 73, 76, 78, 81, 84, 86, 89, 92, 94, 97, 100, 102, 105, 107, 110, 112, 115, 117, 120, 122, 125, 127};
     int32_t r, lo, hi;
-    if (k >= NKEYS || !touch_reads[k >= TOUCH_TOP0])
+    if (k >= NKEYS || touch_feel == FEEL_FIXED || !touch_reads[k >= TOUCH_TOP0])
         return TOUCH_FIXED;
     if (k >= TOUCH_TOP0) {
         if (touch[k].dn < 2u && !late)
             return 0;
         if (!touch[k].dn || !touch[k].peak)
             return late ? TOUCH_FIXED : 0;   /* (no reading at all: not "as light as can be") */
-        return touch_curve(TOP, (int32_t)(touch[k].peak * 1024u / TOUCH_TOP));
+        return touch_curve(TOP, (int32_t)(touch[k].peak * 1024u / TOUCH_TOP[touch_feel]));
     }
     if (!touch[k].set && !late)
         return 0;
@@ -196,13 +211,15 @@ static uint32_t touch_strength(uint32_t k, int late)
     r = (int32_t)touch[k].d - TOUCH_BASE;
     hi = touch_lg12((uint32_t)(TOUCH_LIGHT - TOUCH_BASE));
     lo = hi - (hi - touch_lg12(touch_firm(k) - TOUCH_BASE)) * 1000 / TOUCH_AT_FIRM;
-    return touch_curve(KEYS, (hi - touch_lg12((uint32_t)(r < 1 ? 1 : r))) * 1024 / (hi - lo));
+    return touch_curve(touch_feel == FEEL_HEAVY ? HEAVY : KEYS, (hi - touch_lg12((uint32_t)(r < 1 ? 1 : r))) * 1024 / (hi - lo));
 }
 
 /* The pressure on a held key (0 .. 127), the way MONK-1 and Felucca count it: how far the pill's resistance has
  * fallen below where the key rests, on the logarithm's scale. Not below where it landed: a key goes on settling after
- * the note, so for TOUCH_SETTLE ms the rest follows the reading down, then only creeps after it, and comes back up at
- * once when the key is eased. TOUCH_DEAD of an octave is noise; TOUCH_LEAN more is all of it. Smoothed over ~30 ms.
+ * the note, so for TOUCH_SETTLE ms the rest follows the reading down at once (MONK-1 and ChoralRoot wait as long;
+ * less, and a slow key swells by itself), then only creeps after it, and comes back up at once when the
+ * key is eased. A key so lightly touched that it has not settled counts from its first reading. TOUCH_DEAD of an
+ * octave is noise; TOUCH_LEAN more is all of it. Smoothed over ~30 ms.
  * The main loop asks every TOUCH_EVERY ms, for a key the contact says is down (held: 0 lets it go). Only the keys
  * of the two lower rows: the top ones are read too coarsely for it. */
 #define TOUCH_SETTLE 250u
@@ -218,7 +235,7 @@ static uint32_t touch_pressure(uint32_t k, uint32_t now_ms, int held)
     uint32_t d;
     if (k >= TOUCH_TOP0)
         return 0;
-    if (!held || !touch_reads[0] || !touch[k].set) {
+    if (!held || !touch_reads[0] || !touch[k].dn) {
         lean[k].down = 0;
         lean[k].s = 0;
         return 0;
@@ -245,14 +262,13 @@ static uint32_t touch_pressure(uint32_t k, uint32_t now_ms, int held)
 static uint32_t touch_get(uint32_t k)
 {
     uint32_t f = touch_firm(k);
-    f = f < TOUCH_FIRM_LO ? TOUCH_FIRM_LO : f > TOUCH_FIRM_HI ? TOUCH_FIRM_HI : f;
-    return (f - TOUCH_FIRM_LO) / 2u;
+    return f < TOUCH_FIRM_LO ? 0u : (f - TOUCH_FIRM_LO) / 2u;
 }
 static void touch_set(uint32_t k, uint32_t byte)
 {
-    uint32_t f = TOUCH_FIRM_LO + 2u * byte;
-    if (k < TOUCH_TOP0)
-        touch_firm8[k] = (uint16_t)((f > TOUCH_FIRM_HI ? TOUCH_FIRM_HI : f) * 8u);
+    uint32_t f = TOUCH_FIRM_LO + 2u * byte, hi = TOUCH_FIRM[touch_feel], lo = hi - TOUCH_FIRM_BAND;
+    if (k < TOUCH_TOP0)                   /* (within what the setting allows) */
+        touch_firm8[k] = (uint16_t)((f < lo ? lo : f > hi ? hi : f) * 8u);
 }
 
 /* the contact says key k is up: what it read is spent, the next press is read anew */
@@ -273,10 +289,11 @@ static void touch_note(uint32_t k, uint32_t vel, uint32_t ms)
 {
     uint8_t *e = touch_log[touch_logged % TOUCH_LOG];
     uint32_t d = k >= TOUCH_TOP0 ? touch[k].peak : touch[k].d, n = touch[k].dn;
-    if (k < TOUCH_TOP0 && touch_reads[0] && touch[k].set && d < TOUCH_LIGHT) {   /* the key learns from this press */
-        uint32_t f = touch_firm(k) * 8u + touch_firm8[k] % 8u, d8 = (d < TOUCH_FIRM_LO ? TOUCH_FIRM_LO : d) * 8u;
-        f = d8 < f ? f - (f - d8 + 3u) / 4u : f + (d8 - f + 31u) / 32u;
-        touch_firm8[k] = (uint16_t)(f > TOUCH_FIRM_HI * 8u ? TOUCH_FIRM_HI * 8u : f);
+    if (k < TOUCH_TOP0 && touch_feel != FEEL_FIXED && touch_reads[0] && touch[k].set) {   /* the key learns from a firmer press */
+        uint32_t lo = TOUCH_FIRM[touch_feel] - TOUCH_FIRM_BAND, f8 = touch_firm8[k] ? touch_firm8[k] : TOUCH_FIRM[touch_feel] * 8u;
+        uint32_t d8 = (d < lo ? lo : d) * 8u;
+        if (d8 < f8)
+            touch_firm8[k] = (uint16_t)(f8 - (f8 - d8 + 3u) / 4u);
     }
     e[0] = (uint8_t)k;
     e[1] = (uint8_t)vel;

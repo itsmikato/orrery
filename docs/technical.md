@@ -72,13 +72,17 @@ to the next free user place (129..256), leaving the instrument as it came; later
 each time, beside what SAVE keeps, after the way h1 does it; a power-off in the middle of one leaves the one before.) The keys feel how hard they are struck: harder is
 louder and, as far as a sound's operators listen to it, brighter. (There are no velocity sensors; the strength is
 read from the resistance of the carbon pill under each key, `src/touch.c`. The seven top keys are read more
-coarsely.) The looper keeps it step by step, the arpeggiator note by note, and it goes out over USB-MIDI as the
+coarsely.) TOUCH (GLO, SELECT) says how firm a press has to be: LIGHT, MEDIUM, HEAVY; FIXED plays every note at 100.
+Each lower key learns from presses firmer than its setting expects, within a limit, and never from soft ones; the setting and what the keys
+have learnt keep themselves some seconds after the last note (SAVE stores the setting at once). Turning TOUCH starts the keys anew. The looper keeps it step by step, the arpeggiator note by note, and it goes out over USB-MIDI as the
 notes' velocity; notes coming in are played with theirs.
 
 A held key that is leant on does more (pressure, `touch_pressure` in `src/touch.c`, the way MONK-1 and Felucca read it): its
 note wavers at the sound's own LFO, 8 cents each way with all of it and up to 32 in a sound whose LFO already moves the
-pitch, and its modulators open by up to 6 dB, so it gets brighter. No page and no knob: every sound does it. Only the 20
-lower keys (F3 .. C5); not a kit's pads, not keys that feed the arpeggiator. It goes out over USB-MIDI as each note's
+pitch, its modulators open by up to 6 dB, so it gets brighter, and it gets up to 2 dB louder; a softly played note gets
+more of both, part of what the soft press had left out. No page and no knob: every sound does it. Only the 20
+lower keys (F3 .. C5); not a kit's pads, not keys that feed the arpeggiator. It counts from a quarter of a second after the
+key is down, once the key has settled. It goes out over USB-MIDI as each note's
 aftertouch; aftertouch and channel pressure coming in do the same to the notes they name.
 
 

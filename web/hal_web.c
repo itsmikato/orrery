@@ -200,6 +200,8 @@ EXPORT uint32_t web_test_strength(uint32_t k, uint32_t late) { return touch_stre
 EXPORT void web_test_touch_forget(uint32_t k) { touch_forget(k); }
 EXPORT void web_test_touch_note(uint32_t k, uint32_t vel) { touch_note(k, vel, 0); }   /* the press is over being read: the key learns from it */
 EXPORT uint32_t web_test_touch_firm(uint32_t k) { return k < TOUCH_TOP0 ? touch_firm(k) : 0u; }
+EXPORT void web_test_feel(uint32_t f) { touch_set_feel(f); }   /* the TOUCH setting */
+EXPORT uint32_t web_test_feel_is(void) { return touch_feel; }
 EXPORT uint32_t web_test_keys_kept(void) { return keys.writes | keys.erases << 16; }   /* what the keys learnt: pages written, the sector erased */
 EXPORT void web_test_keys_fail(uint32_t on) { web_keys_fail = on; }
 EXPORT uint32_t web_test_pressure(uint32_t k, uint32_t ms, uint32_t held) { return touch_pressure(k, ms, (int)held); }

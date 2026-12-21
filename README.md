@@ -49,7 +49,7 @@ Press a button to open its page. The four knobs change the four values at the to
 | **FX** | | | | | three values for each effect |
 | **ARP** | mode | octaves | rate | gate | the arpeggiator |
 | **SEQ** | step | rate | gate | length | the looper |
-| **GLO** | tempo | swing | glide | transpose | everything |
+| **GLO** | tempo | swing | glide | transpose | everything; SELECT: how the keys feel |
 
 <p>
 <img src="docs/img/page-env.png" width="200" alt="ENV: an operator's envelope"> <img src="docs/img/page-lfo.png" width="200" alt="LFO: three waves"> <img src="docs/img/page-fx.png" width="200" alt="FX: the filter's curve"> <img src="docs/img/page-seq.png" width="200" alt="SEQ: four tracks as four rings">
@@ -63,7 +63,7 @@ The effects are distortion, filter, phaser, chorus, delay and reverb.
 |---|---|
 | PRESETS | Picks the instrument, then your own sounds |
 | ALGORITHM | Picks one of the instrument's five versions. On the other pages it changes how the six operators are connected (32 ways) |
-| SELECT | Picks the operator, the effect or the track |
+| SELECT | Picks the operator, the effect or the track. On GLO it sets TOUCH: LIGHT if you play softly, MEDIUM, HEAVY if everything comes out too loud, or FIXED for the same loudness on every note |
 | SEL | Switches what you picked on or off |
 | MASTER | Volume |
 | OCT− / OCT+ | Octave down or up, both together: back to the middle |
@@ -95,9 +95,9 @@ a new chord replaces the step. Pick another track with **SELECT** to play a melo
 
 ## How the keys feel
 
-- **Play harder** and a sound gets louder and brighter. Each of the lower 20 keys learns how hard you usually play it, so they
-  even out after a while. It remembers that when you switch it off.
-- **Lean on a held key** and the note wavers and gets brighter. This works on the lower 20 keys, not on the drum kits.
+- **Play harder** and a sound gets louder and brighter. Too soft or too loud for you? **GLO**, then turn **SELECT**: TOUCH is LIGHT,
+  MEDIUM, HEAVY or FIXED (every note the same). The lower 20 keys also even out a little as you play. Both are remembered.
+- **Lean on a held key** and the note wavers and gets brighter and a little louder. This works on the lower 20 keys, not on the drum kits.
 
 ## How to read the picture
 

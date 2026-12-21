@@ -19,6 +19,8 @@ typedef struct {
     int32_t pitch;                        /* where the note's pitch is now: 1/16 semitone, Q8 (GLIDE moves it to the note) */
     int32_t rel_from[6];                  /* each envelope's level when the key was let go (for the screen) */
     int32_t lean;                         /* the pressure on its key, smoothed: 0 .. 127 << 8 */
+    int32_t lean_g;                       /* ... how much louder that made it at the last block's end (Q12) */
+    int16_t gap[2];                       /* how far under a press of 127 its modulators, its carriers started (256: an octave, 6 dB) */
 } syn_voice_t;
 
 static struct {
@@ -285,15 +287,20 @@ static int syn_mono(uint32_t note, uint32_t vel)
  * keys: hardly felt (issue 1). With 2 more it is about twice that, and the modulators open as much: harder is brighter.
  * An operator that does not listen at all stays so (an organ plays one loudness). A press of 100, what the keys were
  * before they felt anything, sounds as it did. Called right after fm6_note_init:
- * the envelope has not moved yet, so its first stage is set again from the new level */
+ * the envelope has not moved yet, so its first stage is set again from the new level. gap: what the press left out
+ * (the most of any modulator, of any carrier): leaning on the key gives part of it back (syn_part) */
 #define SYN_TOUCH 2
-static void syn_touch(fm6_note_t *n, const uint8_t *p, int32_t vel)
+static void syn_touch(fm6_note_t *n, const uint8_t *p, int32_t vel, int16_t *gap)
 {
-    uint32_t k;
+    uint32_t k, car = fm6_carriers(p[FP_ALG] & 31u);
+    gap[0] = gap[1] = 0;
     for (k = 0; k < 6u; k++) {
         const uint8_t *op = p + k * FP_OP;
         int32_t more = !op[FP_KVS] ? 0 : op[FP_KVS] + SYN_TOUCH > 7 ? 7 : op[FP_KVS] + SYN_TOUCH;
         int32_t ol = n->env[k].outlevel + fm6_scale_vel(vel, more) - fm6_scale_vel(vel, op[FP_KVS]);
+        int32_t under = fm6_scale_vel(127, more) - fm6_scale_vel(vel, more);
+        if (under > gap[(car >> k) & 1u])
+            gap[(car >> k) & 1u] = (int16_t)under;
         if (ol == n->env[k].outlevel)
             continue;
         n->env[k].outlevel = (int16_t)(ol < 0 ? 0 : ol);
@@ -363,7 +370,7 @@ static void syn_play_part(uint32_t part, uint32_t note, uint32_t vel)
     v->drum_id = (uint8_t)id;
     v->drum_pitch = kit ? (uint8_t)pitch : 0;
     fm6_note_init(&v->n, p, (int32_t)pitch + p[FP_TRNSP] - 24, (int32_t)vel, !was_live);
-    syn_touch(&v->n, p, (int32_t)vel);
+    syn_touch(&v->n, p, (int32_t)vel, v->gap);
     fm6_lfo_key(part ? &syn.track[part - 1u].lfo : &syn.lfo);
     v->note = (uint8_t)note;
     v->part = (uint8_t)part;
@@ -376,7 +383,10 @@ static void syn_play_part(uint32_t part, uint32_t note, uint32_t vel)
     v->held = 1;
     v->born = ++syn.clock;
     v->vel = (uint8_t)vel;
-    v->lean = 0;
+    if (!was_live) {                      /* (a note that still sounds comes down from its pressure over some blocks: no step) */
+        v->lean = 0;
+        v->lean_g = 4096;
+    }
 }
 static void syn_play(uint32_t note, uint32_t vel) { syn_play_part(0, note, vel); }
 
@@ -524,23 +534,35 @@ static void syn_part(uint32_t part, fx_sum_t *sum)
                               ((v->pitch & 255) >> 4) + syn.tune * 2366 / 1000);   /* (a cent: 2.366 / 4096) */
         /* PRESSURE: a key leant on while it sounds (the keys' part, not a drum). The note wavers at the sound's own
          * LFO, 8 cents each way with all of it and more the more the sound's LFO already moves the pitch (to 32),
-         * whatever the LFO's delay; and its modulators open by up to 6 dB: brighter. No knob: it does this on
+         * whatever the LFO's delay; and its modulators open by up to 6 dB (brighter) and it gets up to 2 dB
+         * louder. A soft note gets more: three quarters of what its soft press took from the modulators, half of what
+         * it took from the carriers (6 dB more on a dull note was not to be heard: issue 1). No knob: it does this on
          * every sound. ~12 ms to follow (a block is 1.45 ms) */
+        int32_t open, g0 = v->lean_g, g1 = 4096;
         {
-            int32_t want = part || v->drum_id ? 0 : (syn.press[v->note & 127u] > syn.press_all ? syn.press[v->note & 127u] : syn.press_all) << 8;
+            int32_t want = part || v->drum_id ? 0 : !v->held ? v->lean :   /* (let go: it rings out as it was) */
+                           (syn.press[v->note & 127u] > syn.press_all ? syn.press[v->note & 127u] : syn.press_all) << 8;
             v->lean += (want - v->lean) / 8;
             if (v->lean < 8 && !want)
                 v->lean = 0;
         }
-        if (v->lean)
+        open = v->lean * (516 + (v->gap[0] > 600 ? 600 : v->gap[0]) * 3 / 2);      /* Q24 of an octave */
+        if (v->lean) {
             lf += syn_lean_pitch(blk.lv[part], v->lean, p[FP_LPMD] % 100u);
-        if (fm6_note_compute(&v->n, p, bus, blk.lv[part], blk.ld[part], lf, alg, p[FP_FB] & 7, DT, (tone << 16) + v->lean * 516)) {
+            g1 = fm6_exp2(v->lean * (172 + (v->gap[1] > 512 ? 512 : v->gap[1]))) >> 12;
+        }
+        v->lean_g = g1;
+        if (fm6_note_compute(&v->n, p, bus, blk.lv[part], blk.ld[part], lf, alg, p[FP_FB] & 7, DT, (tone << 16) + open)) {
             /* another sound for the keys (syn_cut): their notes out over this block; 256 at the start, down by one a sample */
             int32_t g = (int32_t)syn.cut * 32, fade = syn.cut && !part;
             for (k = 0; k < FM6_N; k++) {
                 int32_t x = bus[k] - v->n.dc;
                 v->n.dc += x >> 10;       /* ~7 Hz high-pass: FM leaves sidebands at 0 Hz */
                 x >>= 6;                  /* room for twelve notes on the way through the effects; made up at the end */
+                if ((g0 | g1) != 4096) {  /* leant on: louder, from the last block's gain to this one's */
+                    int32_t lg = g0 + (g1 - g0) * (int32_t)(k + 1u) / FM6_N;
+                    x = ((x >> 8) * lg + (((x & 255) * lg) >> 8)) >> 4;
+                }
                 mx[k] += fade ? (x >> 8) * (g - (int32_t)(k * 32u / FM6_N)) : x;
             }
         }
