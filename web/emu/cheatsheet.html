@@ -52,7 +52,7 @@ header a { color: var(--fg); text-underline-offset: 3px; } footer a { color: inh
 <header>
   <h1>orrery</h1>
   <p>cheat sheet · for the M-VAVE FM-1</p>
-  <p>v1.4.1 · <a href="https://mikato.studio/">mikato.studio</a></p>
+  <p>v1.5.0 · <a href="https://mikato.studio/">mikato.studio</a></p>
 </header>
 
 <p class="lead">
@@ -74,7 +74,7 @@ header a { color: var(--fg); text-underline-offset: 3px; } footer a { color: inh
     <tr><td><b>LFO</b></td><td><i class="k1">rate</i> · <i class="k2">shape</i> · <i class="k3">pitch</i> · <i class="k4">level</i></td></tr>
     <tr><td><b>FX</b></td><td>three values of the effect SELECT picked:<br><small>distortion · filter · phaser · chorus · delay · reverb</small></td></tr>
     <tr><td><b>ARP</b></td><td><i class="k1">mode</i> · <i class="k2">octaves</i> · <i class="k3">rate</i> · <i class="k4">gate</i></td></tr>
-    <tr><td><b>SEQ</b></td><td><i class="k1">step</i> · <i class="k2">rate</i> · <i class="k3">gate</i> · <i class="k4">length</i><br><small>the looper: four tracks in one loop of 1 to 4 bars</small></td></tr>
+    <tr><td><b>SEQ</b></td><td><i class="k1">step</i> · <i class="k2">rate</i> · <i class="k3">gate</i> · <i class="k4">length</i><br><small>the looper: four tracks in one loop of 1 to 4 bars, each in its instrument's colour</small></td></tr>
     <tr><td><b>GLO</b></td><td><i class="k1">tempo</i> · <i class="k2">swing</i> · <i class="k3">glide</i> · <i class="k4">transpose</i><br><small>glide above 0: one note at a time · SELECT: TOUCH, how the keys feel (light, medium, heavy, fixed)</small></td></tr>
   </table>
 </section>
@@ -83,9 +83,9 @@ header a { color: var(--fg); text-underline-offset: 3px; } footer a { color: inh
   <h2>The other knobs</h2>
   <table>
     <tr><td>SELECT</td><td>picks what the page is about: the operator (EDIT, ENV), the effect (FX), the track (SEQ)</td></tr>
-    <tr><td>ALGORITHM</td><td>on HOME: the instrument's next version, five each<br><small>on the other pages, and for sounds of yours: the 32 ways the six operators are wired</small></td></tr>
+    <tr><td>ALGORITHM</td><td>on HOME, SEQ and ARP: the instrument's next version, five each<br><small>on the other pages, and for sounds of yours: the 32 ways the six operators are wired</small></td></tr>
     <tr><td>PRESETS</td><td>twenty-one instruments, each in the version you left it in, then your sounds (129–256)</td></tr>
-    <tr><td>21 FM KIT</td><td>On HOME turn ALGORITHM for FM, Tight, Deep, Metal or Glass. The picture follows the last hit.<br>C kick, C♯ rim, D snare, D♯ bell, E/F/G/A toms, F♯ closed hat, G♯ pedal hat, A♯ open hat, B bell. Layer up to four hits per step in live REC.</td></tr>
+    <tr><td>21 FM KIT</td><td>Turn ALGORITHM for FM, Tight, Deep, Metal or Glass. The picture follows the last hit.<br>C kick, C♯ rim, D snare, D♯ bell, E/F/G/A toms, F♯ closed hat, G♯ pedal hat, A♯ open hat, B bell. Layer up to four hits per step in live REC.</td></tr>
     <tr><td>MASTER</td><td>volume</td></tr>
     <tr><td>the keys</td><td>struck harder: louder and brighter. The looper and the arpeggiator keep it<br><small>leant on while held: the note wavers, gets brighter and a little louder (the lower 20 keys, not the drum kits)</small></td></tr>
   </table>
@@ -97,7 +97,7 @@ header a { color: var(--fg); text-underline-offset: 3px; } footer a { color: inh
     <tr><td>EDIT · ENV</td><td>the picked operator off and on</td></tr>
     <tr><td>FX</td><td>the picked effect off and on</td></tr>
     <tr><td>ARP</td><td>HOLD: the keys collect notes · again, LOOP: the notes go round and the keys play over them · again, HOLD · held: neither, the notes let go</td></tr>
-    <tr><td>SEQ, playing</td><td>the picked track silent and back</td></tr>
+    <tr><td>SEQ, playing</td><td>the picked track silent and back, at once</td></tr>
     <tr><td>SEQ, stopped</td><td>the step under the cursor off and on · in STEP: a rest</td></tr>
   </table>
 </section>
@@ -119,13 +119,14 @@ header a { color: var(--fg); text-underline-offset: 3px; } footer a { color: inh
     <tr><td><b class="rec">REC</b> once</td><td>REC: it waits. The first key starts the loop and is its first note; what you play lands on the nearest step and lasts as long as you held it. A tick marks the beat.</td></tr>
     <tr><td><b class="rec">REC</b> twice</td><td>STEP: the loop stands still, a key or chord a step, SEL a rest</td></tr>
     <tr><td><b class="rec">REC</b> again</td><td>off · while it plays, REC is just recording on and off</td></tr>
-    <tr><td><b>PLAY</b></td><td>starts and stops the loop<br><small>its light: green, it runs · amber, the bar's first beat · red, stopped with a loop to play · breathing, REC waits for a key</small></td></tr>
+    <tr><td><b>PLAY</b></td><td>starts the loop, and stops it when the bar is over; twice: at once<br><small>its light: green, it runs · red and green in turn, it stops with the bar · amber, the bar's first beat · red, stopped with a loop to play · breathing, REC waits for a key</small></td></tr>
     <tr><td>SELECT</td><td>the track. The one you leave keeps its sound and plays on with it; the one you pick is the sound in your hands, so PRESETS and every page change it.</td></tr>
     <tr><td><i class="k1">step</i></td><td>the cursor, round the loop</td></tr>
     <tr><td><i class="k2">rate</i></td><td>how finely this track divides the loop: 1/4 … 1/32, triplets too</td></tr>
     <tr><td><i class="k3">gate</i></td><td>how much of every note's length sounds</td></tr>
-    <tr><td><i class="k4">length</i></td><td>the loop: 1, 2, 3 or 4 bars, for all tracks</td></tr>
+    <tr><td><i class="k4">length</i></td><td>the loop: 1, 2, 3 or 4 bars, for all tracks<br><small>left of 1, while the loop is empty: FREE. REC, play without a beat, REC again on the "one": your playing makes the tempo and the bars</small></td></tr>
     <tr><td>SEL + <b class="rec">REC</b></td><td>takes back the last recording, emptying or copy on this track · again: brings it back</td></tr>
+    <tr><td>SEL + F G A B</td><td>the lowest four white keys are tracks 1 to 4: silent, or back, from the next bar on · again before it: not · on HOME too, while the loop plays</td></tr>
     <tr><td>SEL + SELECT</td><td>copies this track's notes onto the next one that way and goes there</td></tr>
   </table>
 </section>

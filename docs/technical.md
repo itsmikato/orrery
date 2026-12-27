@@ -53,9 +53,12 @@ another track leaves this one with the sound it has then, and it plays on with i
 its sound back. REC records onto the picked track (held: empties it). Pressed once it says REC: the loop is recorded as it is
 played. Stopped, it waits: the first key starts the loop and is its first note, and what is played after lands in
 the step nearest to it and lasts as long as its key was held (a note has its length in steps; GATE is the
-share of it that sounds, for all of them together; the track's next note ends it at the latest); a quiet tick marks every beat, higher on the bar's first, and a red dot beside REC
-shows it; PLAY stops it. Pressed again it says STEP: the loop stands still, a step a key or chord,
-and SEL leaves a step empty. Once more: off. SEL, while playing, silences the track and brings it back. SEL held and REC takes back
+share of it that sounds, for all of them together; the track's next note ends it at the latest); a quiet tick marks every beat, higher on the bar's first, and the red dot beside REC
+shows it. Every track is drawn in its instrument's colour, as on HOME: a note is a small ring, full while it sounds, and the track's line lights up and swings with it; a track without a sound yet is grey, a silent one dashed; PLAY stops it when the bar is over (its light red and green in turn until then, and no more is recorded; pressed again, or on the first half beat of a bar: at once; REC: it goes on). REC pressed again it says STEP: the loop stands still, a step a key or chord,
+and SEL leaves a step empty. Once more: off. LENGTH below one bar is FREE, to be had while the loop is empty and stands still (and kept with it): the first
+recording then has no beat. The first key begins it, REC or PLAY ends it (half a minute at most; SEL + REC throws it away), and it becomes one to
+four bars and a tempo of 30 to 300: the number of bars that puts the tempo nearest to 100 and the notes nearest to the picked track's steps, beats and
+half beats before the rest, three bars only when they fit clearly better (`free_bars` in `src/app.c`). REC is pressed early or late, so its moment is moved by up to a quarter of a second to where the notes fit best, and the loop goes on from the "one" the player meant. When the last track is emptied, it waits for a new one. SEL, while playing, silences the track and brings it back, at once, when it is let go. SEL held, on SEQ and HOME, makes the lowest four white keys (F G A B) the four tracks: one silent, or back, from the next bar on. SEL held and REC takes back
 what was last done to the picked track: what was recorded since REC was switched on, its emptying, a copy onto it
 (again: brings it back). SEL held and SELECT copies the picked track's notes onto the next track that way and goes
 there, to give the same line another sound.
@@ -177,7 +180,7 @@ What is known and what is not:
 - Seen on one unit: it boots, draws, reads the panel, plays, lights its LEDs, saves, and takes and gives sounds
   over USB (a backup has been read from it; a restore has only run in the emulator); the button and encoder
   numbering (Felucca's default table) was right there. Twelve notes with delay, reverb and chorus on take about
-  70 % of the processor (GLO shows the load); above 85 % the firmware lets fewer notes sound. Not yet tried: a
+  70 % of the processor (GLO shows the load while SEL is held); above 85 % the firmware lets fewer notes sound. Not yet tried: a
   unit with the newer flash part (UC25HQ80).
 - The safety net is felucca-bsp's: two boots in a row that do not live two seconds end in the chip's update
   mode (UBOOT); OCT- and OCT+ held five seconds go there too; the update entry answers the installer over USB-MIDI.

@@ -46,8 +46,13 @@ static struct {
     uint8_t seq_gate, pattern, playing;   /* pattern: the track picked */
     uint8_t trate[SEQ_TRACKS];            /* each track's rate (RATE_*): they keep one beat, each its own share of it */
     uint8_t bars;                         /* the loop's length in bars: 1..4 */
+    uint8_t free;                         /* the first recording into an empty loop is a free one: it makes the tempo and the bars (app.c) */
+    uint8_t open;                         /* that recording runs: no loop yet, nothing plays but the keys, ... */
+    uint32_t opos;                        /* ... and this many samples of it are gone */
     uint8_t own;                          /* bit t: track t has a sound of its own (it was left: app.c) */
     uint8_t mute;                         /* bit t: track t is silent */
+    uint8_t flip;                         /* bit t: at the next bar track t falls silent, or comes back */
+    uint8_t stop;                         /* the loop stops when the bar is over (PLAY): 1; 2: it is over */
     int8_t shift;                         /* semitones on every note played here: the octave and TRANSP now. The
                                            * arpeggiator's keys and the patterns hold notes without them, so
                                            * OCT- / OCT+ and TRANSP move what is already playing */
@@ -86,7 +91,7 @@ static seq_step_t *seq_step(uint32_t t, uint32_t i)
 /* a step as a fraction of a beat: 1/4 1/8 1/8T 1/16 1/16T 1/32 */
 static const uint8_t RATE_NUM[6] = {1, 1, 1, 1, 1, 1}, RATE_DEN[6] = {1, 2, 3, 4, 6, 8};
 static const char *const N_RATE[] = {"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
-static const char *const N_BARS[] = {"1", "2", "3", "4"};     /* the loop's length in bars */
+static const char *const N_BARS[] = {"FREE", "1", "2", "3", "4"};   /* the loop's length in bars; FREE: what the first recording makes it */
 
 /* the loop's clock counts SEQ_BEAT to a beat: AUDIO_BLOCK * tempo more every block, which is exact at every tempo;
  * and every rate's step is a whole number of them */
@@ -157,6 +162,9 @@ static void play_restart(void)
     play.pos_q8 = play.len_q8 = 0;
     play.step = 0;
     play.lpos = 0;
+    play.open = 0;
+    play.stop = 0;
+    memset(play.tskip, 0, sizeof play.tskip);
     memset(play.tstep, 0, sizeof play.tstep);
     play.now = 0;
     hal_unlock(s);
@@ -193,12 +201,39 @@ static uint32_t arp_note(uint32_t n, uint32_t *place, uint32_t *vel)
     return i > 127u ? 127u : i;
 }
 
+/* the audio context, or locked: the tracks waiting for it fall silent (what they were sounding ends here) or come back */
+static void play_flip(void)
+{
+    uint32_t t;
+    for (t = 0; t < SEQ_TRACKS; t++)
+        if ((play.flip >> t) & 1u) {
+            play.mute ^= (uint8_t)(1u << t);
+            if ((play.mute >> t) & 1u) {
+                play.tleft[t] = 0;
+                play_release_track(t);
+            }
+        }
+    play.flip = 0;
+}
+
+/* the main loop, PLAY: does the loop stop with the bar? Then it is 1. Not when it was to already (pressed again: now), nor
+ * in the first half beat of a bar: that was meant for the bar line and came a little late, so it stops at once */
+static uint32_t play_stop(void)
+{
+    uint32_t s = hal_lock(), wait = play.playing && !play.stop && play.lpos % (4u * SEQ_BEAT) >= SEQ_BEAT / 2u;
+    play.stop = (uint8_t)wait;
+    hal_unlock(s);
+    return wait;
+}
+
 /* the audio context: AUDIO_BLOCK samples on */
 static void play_block(void)
 {
     uint32_t beat_q8, pair, on, t, i;
     if (play.mode == PM_OFF || (play.mode == PM_SEQ && !play.playing) ||
         (play.mode == PM_ARP && (!play.nkeys || play.arp_stop))) {
+        if (play.flip)                    /* (stopped: no bar to wait for) */
+            play_flip();
         if (play.nsound[0] || play.nsound[1] || play.nsound[2] || play.nsound[3] || play.pos_q8 || play.step ||
             play.lpos || play.tstep[0] || play.tstep[1] || play.tstep[2] || play.tstep[3]) {
             play_release();
@@ -207,6 +242,10 @@ static void play_block(void)
             play.lpos = 0;
             memset(play.tstep, 0, sizeof play.tstep);
         }
+        return;
+    }
+    if (play.mode == PM_SEQ && play.open) {
+        play.opos += AUDIO_BLOCK;
         return;
     }
     beat_q8 = AUDIO_FS * 60u * 256u / play.tempo;
@@ -241,6 +280,16 @@ static void play_block(void)
         uint32_t loop = 4u * (play.bars >= 1u && play.bars <= 4u ? play.bars : 1u) * SEQ_BEAT;
         if (play.lpos >= loop)            /* (the loop made shorter while it played) */
             play.lpos %= loop;
+        if (play.stop == 2u) {            /* the bar is over: it stands still */
+            play.stop = play.playing = 0;
+            memset(play.tskip, 0, sizeof play.tskip);
+            play_release();
+            play.lpos = 0;
+            memset(play.tstep, 0, sizeof play.tstep);
+            return;
+        }
+        if (play.flip && play.lpos % (4u * SEQ_BEAT) < AUDIO_BLOCK * play.tempo)   /* a bar starts in this block */
+            play_flip();
         if (play.click && play.lpos % SEQ_BEAT < AUDIO_BLOCK * play.tempo)   /* a beat starts in this block */
             syn_click(play.lpos / SEQ_BEAT % 4u == 0u);
         for (t = 0; t < SEQ_TRACKS; t++) {
@@ -290,44 +339,65 @@ static void play_block(void)
                 }
             }
         }
+        if (play.stop && play.lpos % (4u * SEQ_BEAT) + AUDIO_BLOCK * play.tempo >= 4u * SEQ_BEAT)
+            play.stop = 2;
         play.lpos += AUDIO_BLOCK * play.tempo;
         if (play.lpos >= loop)
             play.lpos -= loop;
     }
 }
 
+/* the step of track t nearest to a place on the loop's clock (its length: past the last one, the loop's start again);
+ * late: it is not the step that place is in, but the next */
+static uint32_t seq_near(uint32_t t, uint32_t pos, uint32_t *late)
+{
+    uint32_t pair = 2u * SEQ_BEAT * RATE_NUM[play.trate[t] % 6u] / RATE_DEN[play.trate[t] % 6u];
+    uint32_t on = pair / 100u * play.swing, k = pos / pair, w = pos - k * pair;
+    *late = w >= on ? 2u * (w - on) >= pair - on : 2u * w >= on;
+    return 2u * k + (w >= on) + *late;
+}
+
 /* the main loop, recording while the loop plays: the step of track t a note played now belongs in: the one
  * playing or, from its half on, the next one. That one is then not sounded when it starts: the key is */
 static uint32_t seq_live_step(uint32_t t)
 {
-    uint32_t lock = hal_lock(), len, pair, on, k, w, s;
+    uint32_t lock = hal_lock(), late, s;
     t %= SEQ_TRACKS;
-    len = play.pat[t].len ? play.pat[t].len : 1u;
-    pair = 2u * SEQ_BEAT * RATE_NUM[play.trate[t] % 6u] / RATE_DEN[play.trate[t] % 6u];
-    on = pair / 100u * play.swing;
-    k = play.lpos / pair;
-    w = play.lpos - k * pair;
-    s = (2u * k + (w >= on)) % len;
-    if (w >= on ? 2u * (w - on) >= pair - on : 2u * w >= on) {
-        s = (s + 1u) % len;
+    s = seq_near(t, play.lpos, &late) % (play.pat[t].len ? play.pat[t].len : 1u);
+    if (late)
         play.tskip[t] = (uint8_t)(s + 1u);
-    }
     hal_unlock(lock);
     return s;
 }
 
-/* the main loop: how many steps of track t a note lasts that was held from `from` to now on the loop's clock, so
- * that with GATE as it is it sounds as long as it was held */
-static uint32_t seq_held_steps(uint32_t t, uint32_t from)
+/* how many steps of track t a note lasts that was held for so much of the loop's clock, so that with GATE as it is
+ * it sounds as long as it was held */
+static uint32_t seq_steps_of(uint32_t t, uint32_t held)
 {
-    uint32_t loop = 4u * (play.bars >= 1u && play.bars <= 4u ? play.bars : 1u) * SEQ_BEAT, now = play.lpos, held, sounds, l;
+    uint32_t sounds, l;
     t %= SEQ_TRACKS;
-    held = now >= from ? now - from : now + loop - from;
     sounds = SEQ_BEAT * RATE_NUM[play.trate[t] % 6u] / RATE_DEN[play.trate[t] % 6u] / 100u * (play.seq_gate ? play.seq_gate : 1u);   /* of one step */
     l = (held + sounds / 2u) / sounds;
     if (l > play.pat[t].len)
         l = play.pat[t].len;
     return l < 1u ? 1u : l > STEP_LONG ? STEP_LONG : l;
+}
+/* the main loop: ... that was held from `from` to now */
+static uint32_t seq_held_steps(uint32_t t, uint32_t from)
+{
+    uint32_t loop = 4u * (play.bars >= 1u && play.bars <= 4u ? play.bars : 1u) * SEQ_BEAT, now = play.lpos;
+    return seq_steps_of(t, now >= from ? now - from : now + loop - from);
+}
+
+/* no track has a note */
+static uint32_t seq_empty(void)
+{
+    uint32_t t, i;
+    for (t = 0; t < SEQ_TRACKS; t++)
+        for (i = 0; i < SEQ_LONG; i++)
+            if (step_n(seq_step(t, i)))
+                return 0;
+    return 1;
 }
 
 /* the main loop: a key (note) down or up while the arpeggiator is on. Without HOLD the notes are the keys

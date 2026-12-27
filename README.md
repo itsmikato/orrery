@@ -62,7 +62,7 @@ The effects are distortion, filter, phaser, chorus, delay and reverb.
 | Control | What it does |
 |---|---|
 | PRESETS | Picks the instrument, then your own sounds |
-| ALGORITHM | Picks one of the instrument's five versions. On the other pages it changes how the six operators are connected (32 ways) |
+| ALGORITHM | Picks one of the instrument's five versions (on HOME, SEQ and ARP). On the other pages it changes how the six operators are connected (32 ways) |
 | SELECT | Picks the operator, the effect or the track. On GLO it sets TOUCH: LIGHT if you play softly, MEDIUM, HEAVY if everything comes out too loud, or FIXED for the same loudness on every note |
 | SEL | Switches what you picked on or off |
 | MASTER | Volume |
@@ -72,7 +72,7 @@ The effects are distortion, filter, phaser, chorus, delay and reverb.
 
 ## Play a drum kit
 
-Turn **PRESETS** past Percussion to **21 FM KIT**. On HOME, turn **ALGORITHM** to change all twelve hits together.
+Turn **PRESETS** past Percussion to **21 FM KIT**. Turn **ALGORITHM** to change all twelve hits together.
 The five versions are **FM KIT** (original), **TIGHT KIT** (short and punchy), **DEEP KIT** (lower and longer),
 **METAL KIT** (bright and biting) and **GLASS KIT** (ringing tones).
 
@@ -113,7 +113,7 @@ An FM sound is made of six operators. Here they are planets.
 
 1. Press **SEQ**, then **REC**.
 2. Play. Your first note starts the loop.
-3. Press **REC** again when you have what you want. **PLAY** stops and starts the loop.
+3. Press **REC** again when you have what you want. **PLAY** starts the loop, and stops it when the bar is over (press it twice to stop at once).
 4. Turn **SELECT** to the next track, pick another sound with **PRESETS** and record over it.
 
 Good to know:
@@ -121,6 +121,10 @@ Good to know:
 - A loop is one to four bars long, and all four tracks share its length.
 - **Loops save themselves** about two seconds after the last change. They are still there after you switch it off.
 - Hold **REC** to empty the track. **SEL + REC** takes back the last thing you did.
+- **Mute tracks for a break:** while the loop plays, hold **SEL** and press **F, G, A or B** (the lowest four white keys) for track 1, 2, 3 or 4.
+  It goes silent on the next bar. The same again brings it back. This works on HOME too.
+- **Play first, no beat:** turn **KNOB 4** (length) left to **FREE** while the loop is empty. Then press **REC**, play, and press **REC** again
+  on the "one". The looper works out the tempo and the bars from your playing, also when you press REC a little early or late. It stays on FREE for the next empty loop.
 - Want to go step by step? With the loop stopped, press **REC** twice. Each key or chord is then one step, and **SEL** is a pause.
 
 ## Your own sounds

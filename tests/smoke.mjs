@@ -20,6 +20,8 @@ const peak = (blocks) => {
   }
   return p;
 };
+// PLAY while the loop runs: it stops with the bar; pressed again (or on the bar's first half beat): now
+const halt = (e, tap) => { tap(10); if (e.web_test_play() >> 2 & 1) tap(10); assert.equal(e.web_test_play() >> 2 & 1, 0, "stopped"); };
 assert.equal(peak(50), 0, "silent before any key");
 { // the start-up screen: there at power-on, changing, gone after its time; a key ends it at once
   const scr = () => crypto.createHash("sha1").update(new Uint8Array(ex.memory.buffer, ex.web_screen(), 240 * 240 * 2)).digest("hex");
@@ -297,7 +299,7 @@ assert.equal(steps.size, 16, "it goes round all sixteen steps");
   for (let k = 0; k < 800; k++) { peak(2); const m = ex.web_lit_keys(); for (let b = 0; b < 27; b++) if (m >> b & 1) lit.add(b); }
   assert.deepEqual([...lit].sort((a, b) => a - b), [0, 4, 7, 12], "the sequencer lights the key of each note it plays");
 }
-tap(B.PLAY);
+halt(ex, tap);
 peak(700);
 assert.equal(peak(50), 0, "PLAY again: stopped and silent");
 tap(B.SEQ);
@@ -451,7 +453,7 @@ tap(B.SEQ); tap(B.PLAY); peak(200);
 const s0 = running(1380);
 tap(B.OCTUP); peak(200);
 const s1 = running(1380);
-tap(B.OCTDN); tap(B.PLAY); hold(B.SEQ, 900); peak(700);
+tap(B.OCTDN); halt(ex, tap); hold(B.SEQ, 900); peak(700);
 console.log(`sequencer playing: ${s0} crossings, after OCT+ ${s1}`);
 assert.ok(s0 > 20 && Math.abs(s1 / s0 - 2) < 0.1, "OCT+ moves the playing sequencer an octave up");
 ex.web_enc(EN.PRESET, 1); shot(); ex.web_enc(EN.PRESET, -1); shot();
@@ -773,7 +775,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   assert.ok(steps().length === 2 && steps()[1] > 1, "a key played later: in a later step (" + steps() + ")");
   peak(400);
   assert.equal(steps().length, 2, "the loop went round: the two notes are kept");
-  tap(B.PLAY);
+  halt(ex, tap);
   assert.ok(st().playing === 0 && ex.web_test_rec() === 0, "PLAY: stopped, and not recording");
   peak(80);
   assert.ok((ex.web_lit_buttons() >> B.PLAY & 1) === 1 && (ex.web_lit_buttons() >> 14 & 1) === 0, "stopped with a loop recorded: PLAY's red light");
@@ -794,7 +796,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(40);
   assert.equal(ex.web_test_rec(), 0, "REC while it plays: off");
   assert.equal(peak(300), 0, "not recording: no click");
-  tap(B.PLAY);
+  halt(ex, tap);
   // a key held while the loop is recorded: its note lasts as long as it was held, whatever GATE is; GATE then
   // makes all of them shorter or longer together; a step entered by hand lasts one step
   {
@@ -812,7 +814,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
     const short = sounding(689);
     assert.ok(short < once * 0.65 && short > once * 0.35, "GATE halved: half as long (" + short + ")");
     ex.web_enc(5, 25); peak(40);
-    tap(B.PLAY);
+    halt(ex, tap);
     ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);
     ex.web_buttons(1 << 11); peak(10); ex.web_buttons(0); peak(10);   // STEP
     ex.web_enc(3, 8); peak(60);
@@ -1052,7 +1054,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   tap(SEL);
   m = most(700);
   assert.ok(m[0] > 0, "and back");
-  tap(PLAY); run(4000);
+  halt(e, tap); run(4000);
   assert.ok(live(0) + live(1) + live(2) === 0, "stopped: nothing left sounding");
   // REC held empties the picked track while the others play on: recording a second track, and starting it again
   tap(PLAY); run(200);
@@ -1075,13 +1077,13 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
     }
   }
   e.web_enc(4, -1); run(30);
-  tap(REC); tap(PLAY); run(2000);                           // (REC held left recording on: off again)
+  tap(REC); halt(e, tap); run(2000);                           // (REC held left recording on: off again)
   // the loop longer: both tracks in it still
   e.web_enc(6, 1); run(30);
   tap(PLAY);
   m = most(1400);
   assert.ok(m[0] > 0 && m[2] === 0, "two bars: track 1 plays, track 2 (emptied) is silent");
-  tap(PLAY);
+  halt(e, tap);
 }
 // the tracks' sounds are stored: back after a restart; a store from before them has none; in a backup and out of one
 {
@@ -1139,7 +1141,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   assert.ok(m[0] > 0 && m[2] === 0, "and track 2 is the picked one again, as the keys");
   two.web_enc(SELECT, -1); b.run(30);
   assert.equal(b.slot(), 10, "track 1 picked: its sound (place 11) is back in the hands");
-  b.tap(PLAY); b.run(2000);
+  halt(two, b.tap); b.run(2000);
   // a store written before the tracks had sounds: it starts as before, the tracks follow the keys
   const three = await boot(before), c = tools(three);
   c.run(900);
@@ -1154,7 +1156,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   c.tap(PLAY);
   m = c.most(700);
   assert.ok(m[1] > 0, "and the track plays with it");
-  c.tap(PLAY);
+  halt(three, c.tap);
   c.sx([...HEAD, 0x0A, 0x40, ...kept.slice(6, 6 + 153), (kept[6 + 154] + 1) & 127]);
   c.sx([...HEAD, 0x0A, 0x40, ...new Array(154).fill(0), 0]);
   c.sx([...HEAD, 9, 0x40]);
@@ -1262,7 +1264,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   for (let i = 0; i < 160; i++) { c.e.web_enc(KNOB1 + 2, i & 1 ? 1 : -1); c.run(2600); }
   assert.equal(c.e.web_test_erase_loud(), 0, "no erase while it plays");
   const low = c.e.web_test_keep_free();
-  c.tap(PLAY); c.step(1, 2, 3, 4, 5, 6); c.run(70000);
+  halt(c.e, c.tap); c.step(1, 2, 3, 4, 5, 6); c.run(70000);
   assert.ok(c.e.web_test_keep_free() > low || low > 4, "quiet: room again (" + low + " -> " + c.e.web_test_keep_free() + ")");
   assert.equal(c.e.web_test_erase_loud(), 0, "and still none while something sounded");
   assert.equal((await boot(c.nor())).notes(), c.notes(), "the last loop is the one kept");
@@ -1287,7 +1289,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   assert.ok(r.e.web_keep_count() > r1, "the recording is over: the loop keeps itself");
   // (a page written in a rest takes sound out of the note that follows it: measured on the FM-1 2026-12-19. So a rest
   // is not enough: only when nobody has played or touched anything for half a minute)
-  r.e.web_test_recorded(1); r.e.web_keys(0); r.tap(PLAY); r.step(1, 2); const r2 = r.e.web_keep_count(); r.run(12000);
+  r.e.web_test_recorded(1); r.e.web_keys(0); halt(r.e, r.tap); r.step(1, 2); const r2 = r.e.web_keep_count(); r.run(12000);
   assert.equal(r.e.web_keep_count(), r2, "recorded, and quiet for some seconds: a rest, it waits");
   r.e.web_keys(1 << 7); r.run(300); r.e.web_keys(0); r.run(25000);
   assert.equal(r.e.web_keep_count(), r2, "a note in between: the wait starts again");
@@ -1440,7 +1442,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   let heard = 0;
   for (let k = 0; k < 1500; k++) { e.web_render(128); heard = Math.max(heard, e.web_test_part_live(0)); }
   assert.ok(heard > 0, "playing: the note on step 31 sounds");
-  a.tap(PLAY); a.run(2000);
+  halt(e, a.tap); a.run(2000);
   a.sx([...HEAD, 9, 0x50]);                                 // steps 17..40 of track 1, as a backup reads them
   const half = a.reply();
   assert.ok(half.length === 6 + 144 + 1 && half[5] === 0x50, "the later steps can be read: 144 bytes a half");
@@ -1531,7 +1533,7 @@ hold(B.FX, 900); tap(B.HOME); peak(2500);         // (from here on a sound witho
   run(1378);                                                // four seconds, eight beats at 120: 32 sixteenths and 48 triplet sixteenths,
   const notes = (e.web_test_midi_count() - m0) / 2;         // each a note on and a note off over MIDI
   assert.ok(Math.abs(notes - 80) <= 3, `eight beats: 32 steps of the one and 48 of the other (${notes} notes; 64 if both were sixteenths)`);
-  tap(PLAY); run(2000);
+  halt(e, tap); run(2000);
   e.web_buttons(1 << SAVE); run(400); e.web_buttons(0); run(60);
   const again = await boot(new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice());
   for (let k = 0; k < 900; k++) again.web_render(128);
@@ -2144,12 +2146,231 @@ for (const full of [false, true]) {
   e.web_keys(1 << 13); run(32);
   e.web_keys(1 << 13 | 1 << 9); run(10); e.web_keys(0); run(10);
   assert.deepEqual([e.web_test_step(0), e.web_test_step(1)], [2, 1], "layer the hat, then add a snare while holding it");
-  tap(PLAY); tap(SAVE, 350);
+  halt(e, tap); tap(SAVE, 350);
   const again = await boot(new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice());
   assert.equal(again.e.web_test_step(0), 2, "drum chord survives restart");
   again.tap(SEQ); again.e.web_enc(0, 1); again.run(30);
   again.e.web_midi(192, 10, 0); again.run(30);
   again.e.web_buttons(1 << PLAY); again.run(10);
   assert.ok(again.e.web_test_part_live(1) >= 2, "drums play together behind the next instrument");
+}
+{ // SEL held and a track's key (F G A B): silent or back from the next bar on; SEL alone: the picked track, at once
+  const e = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {})).instance.exports;
+  e._initialize?.(); e.web_nor_erase(); e.web_boot();
+  const run = (n) => { let p = 0; for (; n > 0; n--) { e.web_render(128); for (const x of new Float32Array(e.memory.buffer, e.web_out_l(), 128)) p = Math.max(p, Math.abs(x)); } return p; };
+  const tap = (b) => { e.web_buttons(1 << b); run(10); e.web_buttons(0); run(10); };
+  const SEL = 1, HOME = 6, SEQ = 9, PLAY = 10, REC = 11, BAR = 689;                      // 120 a minute: 689 blocks to a bar
+  const mute = () => e.web_test_mute() & 255, waits = () => e.web_test_mute() >> 8;
+  const steps = () => [...Array(16).keys()].filter((i) => e.web_test_step(i));
+  run(900); tap(SEQ); tap(REC); run(20);
+  e.web_keys(1 << 12); run(40); e.web_keys(0); run(130);                                    // beat 1, 2 .. of track 1
+  for (let k = 0; k < 3; k++) { e.web_keys(1 << 12); run(40); e.web_keys(0); run(132); }
+  tap(REC); assert.equal(steps().length, 4, "four beats recorded");
+  const toBeat = (b) => { let n = 0; while (e.web_test_beat(0) !== b && n++ < 2 * BAR) run(1); assert.ok(n < 2 * BAR, "the loop runs"); };
+  const beatOf = () => e.web_test_beat(0);
+  toBeat(1); const was = steps().join();
+  e.web_buttons(1 << SEL); run(10);
+  assert.equal(mute(), 0, "SEL held: nothing yet");
+  assert.equal(e.web_lit_keys() & 0b1010101, 0b1010101, "the four tracks' keys are lit");
+  e.web_keys(1 << 0); run(10);
+  assert.deepEqual([mute(), waits()], [0, 1], "a track's key: it waits for the bar");
+  e.web_keys(0); run(10); e.web_buttons(0); run(10);
+  assert.deepEqual([mute(), waits()], [0, 1], "SEL let go after it: nothing more");
+  let heard = 0, n = 0; while (!mute() && n++ < 2 * BAR) { run(1); heard = Math.max(heard, e.web_test_sounding(0)); }
+  assert.ok(heard && beatOf() === 0 && n < BAR, "it plays on to the bar's end and is silent from the next one's first step");
+  assert.equal(waits(), 0); assert.equal(e.web_test_sounding(0), 0, "nothing of it sounds over the bar");
+  for (let k = 0; k < BAR; k++) { run(1); assert.equal(e.web_test_sounding(0), 0, "silent"); }
+  // from HOME, back in; the page stays; two presses: nothing changes; other keys make no note meanwhile
+  tap(HOME); toBeat(2); e.web_buttons(1 << SEL); run(12); e.web_keys(1 << 0); run(12); e.web_keys(0); run(12);
+  assert.equal(waits(), 1); e.web_keys(1 << 0); run(12); e.web_keys(0); run(12); assert.equal(waits(), 0, "again before the bar: not");
+  e.web_keys(1 << 0 | 1 << 2); run(12); e.web_keys(0); run(12); assert.equal(waits(), 3, "two at once");
+  run(400);
+  { const out = new Set(), go = (n) => { while (n--) { run(1); out.add(e.web_test_midi_last() >> 8 & 127); out.add(e.web_test_midi_last() & 127); out.add(e.web_test_midi_last() >> 16 & 127); } };
+    toBeat(1); e.web_keys(1 << 3); go(12); e.web_buttons(0); go(12); e.web_keys(0); go(12);
+    assert.ok(!out.has(56), "another key with SEL held is no note, nor when SEL goes up first");
+    e.web_keys(1 << 3); go(12); e.web_keys(0); go(12); assert.ok(out.has(56), "without SEL it is"); }
+  assert.deepEqual([mute(), waits()], [2, 0], "track 1 is back, track 2 silent");
+  n = 0; while (!e.web_test_sounding(0) && n++ < BAR) run(1); assert.ok(n < BAR, "track 1 plays again");
+  { // ALGORITHM on SEQ picks the version, as on HOME; on EDIT it wires the operators
+    const x = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {})).instance.exports; x._initialize?.(); x.web_nor_erase(); x.web_boot();
+    const go = (n) => { while (n--) x.web_render(128); }, slot = () => x.web_test_slot() & 255; go(1000);
+    for (const page of [HOME, SEQ, 8]) { const at = slot(); x.web_buttons(1 << page); go(12); x.web_buttons(0); go(12); x.web_enc(1, 1); go(20); assert.equal(slot(), at + 1, "the next version"); }
+    const at = slot(); x.web_buttons(1 << 4); go(12); x.web_buttons(0); go(12); x.web_enc(1, 1); go(20); assert.equal(slot(), at, "EDIT: the same sound"); }
+  // SEL alone on SEQ: at once, when let go; it takes the place of one waiting
+  tap(SEQ); toBeat(1); e.web_buttons(1 << SEL); run(12); e.web_keys(1); run(12); e.web_keys(0); run(12); e.web_buttons(0); run(12);
+  assert.equal(waits(), 1); e.web_buttons(1 << SEL); run(12); assert.equal(mute() & 1, 0); e.web_buttons(0); run(12);
+  assert.deepEqual([mute() & 1, waits()], [1, 0], "SEL: silent at once"); tap(SEL); assert.equal(mute() & 1, 0, "and back");
+  // SEL + REC and SEL + SELECT leave the tracks sounding
+  e.web_buttons(1 << SEL); run(12); e.web_buttons(1 << SEL | 1 << REC); run(12); e.web_buttons(1 << SEL); run(12); e.web_buttons(0); run(12);
+  assert.equal(mute() & 1, 0, "SEL + REC: not silenced");
+  e.web_buttons(1 << SEL); run(12); e.web_buttons(1 << SEL | 1 << REC); run(12); e.web_buttons(1 << SEL); run(12); e.web_buttons(0); run(12);
+  assert.equal(steps().join(), was, "the notes are as they were");
+  // stopped before the bar: what waits is done; stopped, SEL and a key: a note as before
+  toBeat(1); e.web_buttons(1 << SEL); run(12); e.web_keys(1); run(12); e.web_keys(0); run(12); e.web_buttons(0); run(12); halt(e, tap);
+  assert.deepEqual([mute() & 1, waits()], [1, 0], "PLAY / STOP: it does not wait any longer");
+  e.web_buttons(1 << SEL); run(12); e.web_keys(1 << 2); assert.ok(run(60) > 0.01, "stopped: the key plays"); e.web_keys(0); e.web_buttons(0); run(10);
+}
+{ // LENGTH on FREE: the first recording has no beat; REC on the "one" makes the tempo and the bars of it
+  const SEL = 1, HOME = 6, SAVE = 7, SEQ = 9, PLAY = 10, REC = 11, MS = 44.1 / 128;
+  const boot = async (nor) => {
+    const e = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {})).instance.exports;
+    e._initialize?.(); e.web_nor_erase(); if (nor) new Uint8Array(e.memory.buffer, e.web_nor(), nor.length).set(nor);
+    e.web_boot();
+    let at = 0;                                                                             // (blocks, so no rounding adds up)
+    const run = (n) => { let p = 0; at += n; for (; n > 0; n--) { e.web_render(128); for (const x of new Float32Array(e.memory.buffer, e.web_out_l(), 128)) p = Math.max(p, Math.abs(x)); } return p; };
+    const until = (n) => run(Math.max(0, Math.round(n) - at));
+    const tap = (b, n = 12) => { e.web_buttons(1 << b); run(n); e.web_buttons(0); run(12); };
+    const loop = () => { const v = e.web_test_loop(); return { bars: v & 255, bpm: v >> 8 & 0xFFFF, open: v >> 24 & 1, free: v >> 25 & 1, playing: v >> 26 & 1 }; };
+    const steps = () => [...Array(loop().bars * 16).keys()].filter((k) => e.web_test_step(k)).join();
+    // beats: [when, how long, key ..], in beats of `bpm`, each up to `sloppy` ms off; then REC at beat `end`
+    const play = (bpm, end, notes, sloppy = 0, press = REC) => {
+      const b = 60000 / bpm * MS, t0 = at + 1, ev = [];
+      notes.forEach(([w, l, ...ks], n) => { const j = n ? ((n * 7919) % 21 - 10) / 10 * sloppy * MS : 0; for (const k of ks) ev.push([w * b + j, 1 << k, 1], [(w + l) * b + j, 1 << k, 0]); });
+      ev.push([end * b, 0, 2]); ev.sort((x, y) => x[0] - y[0]);
+      let mask = 0;
+      for (const [w, bit, on] of ev) { until(t0 + w); if (on === 2) break; mask = on ? mask | bit : mask & ~bit; e.web_keys(mask); }
+      e.web_keys(0); tap(press);
+    };
+    run(900); return { e, run, tap, loop, steps, play };
+  };
+  const fresh = async () => { const m = await boot(); m.tap(SEQ); m.e.web_enc(6, -1); m.run(20); assert.equal(m.loop().free, 1, "LENGTH left of 1: FREE"); m.tap(REC); m.run(40); return m; };
+  const eighths = (n) => [...Array(n).keys()].map((k) => [k / 2, .3, 7 + k % 5]);
+  const beats = (n) => [...Array(n).keys()].map((k) => [k, .4, 7 + k % 5]);
+  const cases = [
+    [92, 8, beats(8), 2], [80, 8, beats(8), 2], [120, 4, beats(4), 1], [100, 8, eighths(16), 2], [140, 16, beats(16), 4], [76, 16, eighths(32), 4],
+    [100, 12, eighths(24), 3], [88, 4, eighths(8), 1], [128, 8, [[0, 1, 0, 7], [1.5, .5, 9], [3, 1, 0], [4, 1, 0, 7], [5.5, .5, 9], [7, .5, 12]], 2]];
+  await Promise.all(cases.map(async ([bpm, end, notes, bars]) => {
+    const m = await fresh(); m.play(bpm, end, notes, 12);
+    const l = m.loop();
+    assert.deepEqual([l.bars, l.open, l.playing], [bars, 0, 1], `${bpm}: ${bars} bars`);
+    assert.ok(Math.abs(l.bpm - bpm) <= 1, `${bpm} played, ${l.bpm} found`);
+    assert.equal(m.steps(), [...new Set(notes.map((n) => Math.round(n[0] * 4)))].join(), `${bpm}: every note on its step`);
+  }));
+  const m = await fresh(), { e, run, tap, loop, steps, play } = m;
+  // while it runs: open, nothing repeats, SELECT and SEL leave it alone; from HOME REC ends it as well
+  e.web_keys(1 << 12); run(30); e.web_keys(0); run(300);
+  assert.deepEqual([loop().open, loop().playing], [1, 1]);
+  e.web_enc(0, 1); run(12); assert.equal(e.web_test_picked(), 0, "SELECT: it stays on its track"); tap(SEL); assert.equal(e.web_test_mute(), 0);
+  run(1500); assert.ok(run(400) < .02, "no beat ticks, nothing comes back by itself");
+  // SEL + REC: away with it, ready again
+  e.web_buttons(1 << SEL); run(12); e.web_buttons(1 << SEL | 1 << REC); run(12); e.web_buttons(1 << SEL); run(12); e.web_buttons(0); run(12);
+  assert.deepEqual([loop().open, loop().playing, e.web_test_rec(), steps()], [0, 0, 1, ""], "taken back: waiting for the first key");
+  tap(HOME); play(100, 8, beats(8)); assert.deepEqual([loop().bars, loop().bpm, steps()], [2, 100, "0,4,8,12,16,20,24,28"], "ended from HOME");
+  assert.ok(run(600) > .02, "the loop sounds");
+  tap(SEQ); e.web_enc(0, 1); run(20); tap(REC); e.web_keys(1 << 3); run(40); e.web_keys(0); run(40); tap(REC);
+  assert.deepEqual([loop().bars, loop().bpm], [2, 100], "the second track goes into it"); assert.ok(steps().length);
+  // emptied one after the other: while a track is left it plays on, then it is FREE again
+  e.web_buttons(1 << REC); run(300); e.web_buttons(0); run(20); assert.deepEqual([loop().playing, steps()], [1, ""]);
+  if (e.web_test_rec()) tap(REC);
+  e.web_enc(0, -1); run(20); e.web_buttons(1 << REC); run(300); e.web_buttons(0); run(20);
+  assert.deepEqual([loop().playing, loop().free, e.web_test_rec()], [0, 1, 1], "nothing left: it stops and waits for a new first recording");
+  // PLAY ends it and stands still; a note just before the end is the next round's first
+  play(120, 4, [[0, .4, 7], [2, .4, 9], [3.95, .05, 11]], 0, PLAY);
+  const first = loop().bpm; assert.ok(Math.abs(first - 120) <= 3, `about 120 (${first})`);
+  assert.deepEqual([loop().bars, loop().playing, steps()], [1, 0, "0,8"], "PLAY: a loop, stopped");
+  // emptied and played anew at another tempo: SEL + REC brings the one before back, in its own bars and tempo; again: the new one
+  const back = () => { e.web_buttons(1 << SEL); run(12); e.web_buttons(1 << SEL | 1 << REC); run(12); e.web_buttons(1 << SEL); run(12); e.web_buttons(0); run(12); };
+  e.web_buttons(1 << REC); run(300); e.web_buttons(0); run(20); if (e.web_test_rec() !== 1) tap(REC);
+  play(90, 8, beats(8), 0, PLAY); assert.deepEqual([loop().bars, loop().bpm], [2, 90]);
+  back(); assert.deepEqual([loop().bars, loop().bpm, steps()], [1, first, "0,8"], "the one before");
+  back(); assert.deepEqual([loop().bars, loop().bpm, steps()], [2, 90, "0,4,8,12,16,20,24,28"], "and the new one"); back();
+  // kept with the loop: FREE is still there after switching off
+  tap(SAVE, 350); run(50);
+  const nor = new Uint8Array(e.memory.buffer, e.web_nor(), e.web_nor_size()).slice(), n2 = await boot(nor);
+  assert.deepEqual([n2.loop().free, n2.steps()], [1, "0,8"], "after switching off");
+  // up from FREE: a loop with a beat, as before
+  const o = await fresh(); o.tap(REC); o.tap(REC); o.e.web_enc(6, 1); o.run(20); assert.equal(o.loop().free, 0); o.tap(REC); o.e.web_keys(1); o.run(20); o.e.web_keys(0); o.run(20);
+  assert.deepEqual([o.loop().open, o.loop().playing], [0, 1]);
+  // never ended: after half a minute it ends by itself
+  const q = await fresh(); q.e.web_keys(1); q.run(20); q.e.web_keys(0); q.run(10800);
+  assert.deepEqual([q.loop().open, q.loop().playing, q.e.web_test_rec()], [0, 1, 0]);
+}
+{ // REC early or late at the end of a free recording: the notes say where the "one" was, and the loop goes on in the player's time
+  const PLAY = 10, REC = 11, MS = 44.1 / 128, wasm = fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url));
+  const riff = [[0, 1.4, 0, 7, 11], [1.5, .5, 16], [2, .5, 19], [2.5, .5, 16], [3, .5, 11], [3.5, .5, 14], [4, .9, 2, 9, 14], [5, .5, 18], [5.5, .5, 14], [6, .9, 4, 11, 16], [7, .5, 19], [7.5, .4, 18]];
+  const boot = async () => {
+    const e = (await WebAssembly.instantiate(wasm, {})).instance.exports; e._initialize?.(); e.web_nor_erase(); e.web_boot();
+    let at = 0; const run = (n) => { for (; n > 0; n--, at++) e.web_render(128); }, tap = (b) => { e.web_buttons(1 << b); run(12); e.web_buttons(0); run(12); };
+    const loop = () => { const v = e.web_test_loop(); return { bars: v & 255, bpm: v >> 8 & 0xFFFF, playing: v >> 26 & 1, stop: v >> 27 & 1 }; };
+    run(900); tap(9); e.web_enc(6, -1); run(20); tap(REC); run(40);
+    return { e, run, tap, loop, now: () => at, steps: () => [...Array(loop().bars * 16).keys()].filter((k) => e.web_test_step(k)).join() };
+  };
+  const want = riff.map((n) => n[0] * 4).join();
+  await Promise.all([[84, -150], [84, -80], [84, 80], [84, 150], [84, 200], [110, 150], [110, -100], [96, 120, 1], [84, 150, 1]].map(async ([bpm, late, again]) => {
+    const { e, run, loop, now, steps } = await boot(), b = 60000 / bpm * MS, t0 = now() + 1, ev = [], say = `${bpm}, REC ${late} ms${again ? ", the next round begun" : ""}: `;
+    riff.concat(again ? [[8, 1, 0, 7, 11]] : []).forEach(([w, l, ...ks], n) => { const j = n && w < 8 ? ((n * 7919) % 21 - 10) * MS : 0; for (const k of ks) ev.push([w * b + j, 1 << k, 1], [(w + l) * b + j, 1 << k, 0]); });
+    ev.push([8 * b + late * MS, 0, 2]); ev.sort((x, y) => x[0] - y[0]);
+    let mask = 0; for (const [w, bit, on] of ev) { run(Math.max(0, Math.round(t0 + w) - now())); if (on === 2) break; mask = on ? mask | bit : mask & ~bit; e.web_keys(mask); }
+    e.web_buttons(1 << REC); run(12); e.web_buttons(0); e.web_keys(0); run(12);
+    assert.deepEqual([loop().bars, steps()], [2, want], say + "every note on its step"); assert.ok(Math.abs(loop().bpm - bpm) <= 1, say + loop().bpm);
+    let was = e.web_test_beat(0), n = 0; while (n++ < 3000) { run(1); const x = e.web_test_beat(0); if (!x && was) break; was = x; }
+    const off = (now() - t0 - (now() - t0 > 12 * b ? 16 : 8) * b) / MS; assert.ok(Math.abs(off) < 60, say + `the next "one" ${off.toFixed(0)} ms from the player's`);
+  }));
+  // PLAY: the loop stops when the bar is over; what is played over its end sounds on and starts nothing
+  const { e, run, tap, loop } = await boot();
+  tap(REC); tap(REC); e.web_enc(6, 1); run(20); tap(REC);                                    // one bar, 120: 689 blocks
+  e.web_keys(1); run(40); e.web_keys(0); run(130); e.web_keys(1 << 7); run(40); e.web_keys(0); run(100);
+  const beat = () => e.web_test_beat(0), to = (b) => { let n = 0; while (beat() === b && n++ < 1500) run(1); while (beat() !== b && n++ < 1500) run(1); assert.ok(n < 1500); };
+  to(2); tap(PLAY); assert.deepEqual([loop().playing, loop().stop, e.web_test_rec()], [1, 1, 0], "PLAY: it waits for the bar, and records no more");
+  let red = 0, green = 0; for (let k = 0; k < 120; k++) { run(1); const l = e.web_lit_buttons(); red += l >> PLAY & 1; green += l >> 14 & 1; } assert.ok(red > 30 && green > 30, "its light says so");
+  let n = 0; while (loop().playing && n++ < 700) { assert.ok(beat() >= 2); run(1); } assert.ok(n > 100 && n < 700, "the bar is played to its end"); assert.equal(e.web_test_sounding(0), 0);
+  e.web_keys(1 << 12); run(400); assert.equal(loop().playing, 0, "a chord on the one"); e.web_keys(0); run(60);
+  tap(PLAY); to(1); tap(PLAY); tap(PLAY); assert.equal(loop().playing, 0, "twice: at once");
+  tap(PLAY); to(3); to(0); tap(PLAY); assert.equal(loop().playing, 0, "a little after the bar line: at once");
+  tap(PLAY); to(2); tap(PLAY); tap(REC); run(900); assert.deepEqual([loop().playing, loop().stop, e.web_test_rec()], [1, 0, 1], "REC while it waits: it goes on, recording");
+  { // a note a little before its step, REC right after it, before the "one": it is not struck again; stopped at once, the next start has its first note
+    const b = 60000 / 120 * MS, take = async (rate, at) => {                                // (quarter notes on the beats, then one at beat `at`; rate: a step is 1/4 or 1/8T)
+      const x = await boot(); x.e.web_enc(4, rate); x.run(20);
+      const t0 = x.now() + 1, hit = (w, k, l) => { x.run(Math.max(0, Math.round(t0 + w * b) - x.now())); x.e.web_keys(1 << k); x.run(l); x.e.web_keys(0); };
+      for (let k = 0; k < 7; k++) hit(k, 7 + k % 5, 40); hit(at, 14, 6); x.e.web_buttons(1 << REC); x.run(6); x.e.web_buttons(0); return x;
+    };
+    const x = await take(-1, 7.54); let n = 0, heard = 0;
+    while (x.e.web_test_beat(0) === 7 && n < 200) { x.run(1); n++; if (x.e.web_test_beat(0) === 7) heard += x.e.web_test_sounding(0); } assert.ok(n > 30); assert.equal(heard, 0, "not struck again");
+    const y = await take(-3, 7.56); y.run(4); halt(y.e, y.tap); y.run(20);
+    y.e.web_buttons(1 << PLAY); y.run(14); y.e.web_buttons(0); assert.ok(y.e.web_test_sounding(0) > 0, "PLAY: its first note is there"); }
+}
+{ // the looper looks like HOME: every track in its instrument's colour, brighter while it sounds; HOME's ring in the middle of one bar
+  const PLAY = 10, REC = 11, e = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {})).instance.exports;
+  e._initialize?.(); e.web_nor_erase(); e.web_boot();
+  const run = (n) => { while (n--) e.web_render(128); }, tap = (b) => { e.web_buttons(1 << b); run(12); e.web_buttons(0); run(12); };
+  const rgb = (x, y) => { const v = new DataView(e.memory.buffer).getUint16(e.web_screen() + 2 * (y * 240 + x)); return [v >> 8 & 0xF8, v >> 3 & 0xFC, v << 3 & 0xF8]; };
+  // the brightest place of a track's line (not the green mark going round), a little beside a step (from the left, where nothing is played)
+  const line = (r) => { let best = [0, 0, 0]; for (let a = 250; a < 260; a++) for (let d = -4; d <= 4; d++) { const c = rgb(Math.round(120 + (r + d) * Math.sin(a * Math.PI / 180)), Math.round(121 - (r + d) * Math.cos(a * Math.PI / 180))); if (c[1] <= c[0] * 1.1 && c[0] + c[1] + c[2] > best[0] + best[1] + best[2]) best = c; } return best; };
+  run(1000); for (let i = 0; i < 3; i++) { e.web_enc(2, 1); run(12); } tap(9); run(300);
+  const lit = (c) => c[0] + c[1] + c[2], orange = (c) => c[0] > c[1] * 1.3 && c[1] > c[2] * 1.3, grey = (c) => Math.max(...c) - Math.min(...c) <= 12 && lit(c) > 60;
+  assert.ok(orange(line(84)) && grey(line(68)) && grey(line(52)), `guitar on track 1, nothing on the others: ${line(84)} / ${line(68)}`);
+  assert.ok(orange(rgb(136, 121)) || orange(rgb(135, 121)), "HOME's ring in the middle");
+  tap(REC); e.web_keys(1); run(60); e.web_keys(0); run(30); tap(REC); run(300);
+  e.web_enc(0, 1); run(20); e.web_enc(2, 1); run(300);                                       // track 2: the bass
+  const red = (c) => c[0] > c[1] * 2 && c[0] > c[2] * 1.5;
+  let most = 0, least = 999; for (let k = 0; k < 140; k++) { run(5); assert.ok(orange(line(84)) && red(line(68)), `each its own: ${line(84)} / ${line(68)}`); most = Math.max(most, lit(line(84))); least = Math.min(least, lit(line(84))); }
+  assert.ok(most > least * 1.8, `the guitar's line lights up as it sounds (${least} .. ${most})`);
+  // track 1 without a sound of its own: it follows the keys, so it has their colour, and lights up as well. A sound of one's own in the hands: white, the ring in the middle too
+  const HEAD = [0x7D, 0x6F, 0x72, 0x62], sx = (b) => { new Uint8Array(e.memory.buffer, e.web_sysex_buf(), 640).set(b); e.web_sysex(b.length); run(12); };
+  sx([...HEAD, 9, 0x40]); const kept = [...new Uint8Array(e.memory.buffer, e.web_sysex_reply(), e.web_sysex_reply_n())].slice(6), sum = kept.slice(0, 154).reduce((x, y) => x + y) & 127;
+  sx([...HEAD, 0x0A, 0x40, ...new Array(154).fill(0), 0]); run(300);
+  most = 0; least = 999; for (let k = 0; k < 140; k++) { run(5); assert.ok(red(line(84)), `the keys' colour: ${line(84)}`); most = Math.max(most, lit(line(84))); least = Math.min(least, lit(line(84))); }
+  assert.ok(most > least * 1.8, `and it lights up (${least} .. ${most})`);
+  const mine = kept.slice(0, 154); [..."MY SOUND 1"].forEach((ch, i) => { mine[4 + 118 + i] = ch.charCodeAt(0); });
+  const total = mine.reduce((x, y) => x + y) & 127; sx([...HEAD, 0x0A, 0x41, ...mine, kept[154] === sum ? total : 128 - total & 127]); run(300);
+  const sun = () => { let best = [0, 0, 0]; for (let x = 128; x < 146; x++) { const c = rgb(x, 121); if (lit(c) > lit(best)) best = c; } return best; };
+  for (let k = 0; k < 140; k++) { run(5); assert.ok(grey(sun()), `the ring in the middle, white: ${sun()}`); }
+}
+{ // ARP looks like the looper: the notes in the instrument's colours, hollow, full while they sound; HOLD and LOOP a word with a light
+  const ARP = 8, SEL = 1, e = (await WebAssembly.instantiate(fs.readFileSync(new URL("../build/emu/orrery.wasm", import.meta.url)), {})).instance.exports;
+  e._initialize?.(); e.web_nor_erase(); e.web_boot();
+  const run = (n) => { while (n--) e.web_render(128); }, tap = (b) => { e.web_buttons(1 << b); run(12); e.web_buttons(0); run(12); };
+  const rgb = (x, y) => { const v = new DataView(e.memory.buffer).getUint16(e.web_screen() + 2 * (y * 240 + x)); return [v >> 8 & 0xF8, v >> 3 & 0xFC, v << 3 & 0xF8]; };
+  const orange = (c) => c[0] > c[1] * 1.3 && c[1] > c[2] * 1.3 && c[0] > 60, dark = (c) => c[0] + c[1] + c[2] < 30;
+  run(1000); for (let i = 0; i < 3; i++) { e.web_enc(2, 1); run(12); } tap(ARP); run(300);
+  assert.ok(orange(rgb(136, 121)) || orange(rgb(135, 121)), "no notes yet: HOME's ring");
+  e.web_keys(1 | 1 << 12); run(100);
+  // two notes an octave apart: the low one at the left (24, 182), the high one at the right (216, 60)
+  let full = [0, 0], both = 0; const N = 400;
+  for (let k = 0; k < N; k++) { run(3); const at = [rgb(24, 182), rgb(216, 60)].map((c) => !dark(c)); at.forEach((on, i) => { full[i] += on; }); both += at[0] && at[1]; assert.ok(orange(rgb(27, 182)) && orange(rgb(213, 60)), "both notes in the guitar's colour"); }
+  assert.ok(full[0] > N / 8 && full[1] > N / 8 && full[0] + full[1] < N * 0.8 && !both, `each full while it sounds, one at a time: ${full}`);
+  e.web_keys(0); run(300); assert.ok(!orange(rgb(27, 182)) && !dark(rgb(27, 182)), "keys up: grey");
+  const word = () => { let n = 0; for (let y = 30; y < 44; y++) for (let x = 180; x < 236; x++) n += rgb(x, y)[2] > 150; return n; };
+  assert.equal(word(), 0); tap(SEL); run(300); assert.ok(word() > 40, "HOLD, top right");
 }
 console.log("ok");

@@ -269,6 +269,8 @@ EXPORT uint32_t web_test_step(uint32_t i) { return step_n(seq_step(play.pattern,
 /* how many steps the picked track's step i lasts; how many notes track t is sounding now */
 EXPORT uint32_t web_test_step_len(uint32_t i) { return step_len(seq_step(play.pattern, i)); }
 EXPORT uint32_t web_test_sounding(uint32_t t) { return play.nsound[t % SEQ_TRACKS]; }
+EXPORT uint32_t web_test_mute(void) { return play.mute | (uint32_t)play.flip << 8; }   /* the silent tracks, and those waiting for the bar */
+EXPORT uint32_t web_test_loop(void) { return play.bars | (uint32_t)play.tempo << 8 | (uint32_t)play.open << 24 | (uint32_t)play.free << 25 | (uint32_t)play.playing << 26 | (uint32_t)!!play.stop << 27; }
 EXPORT uint32_t web_test_gate(void) { return play.seq_gate; }
 EXPORT uint32_t web_test_picked(void) { return play.pattern; }
 EXPORT uint32_t web_test_rec(void) { return app.rec; }   /* 0 off, 1 REC, 2 STEP */
