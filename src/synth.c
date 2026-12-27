@@ -52,6 +52,7 @@ static struct {
     /* the newest sounding note's envelopes, per operator (the sixth first): the stage (0 attack, 1 decay,
      * 2 held, 3 released, 4 none) and how far through it the envelope is (0..255) */
     uint8_t op_stage[6], op_prog[6];
+    uint32_t op_note;                     /* ... and which note that is (its `born`; 0: none) */
     uint8_t any_held;                     /* a note is being held (else what sounds is ringing out) */
 } syn;
 
@@ -330,6 +331,8 @@ static void syn_play_part(uint32_t part, uint32_t note, uint32_t vel)
             }
         return;
     }
+    if (kit && !id)
+        fx_kick();                        /* (PUMP) */
     if (id) {
         id = kit_drum(p, id);
         p = drum[id];
@@ -413,6 +416,7 @@ static void syn_follow(void)
         held |= syn.v[i].n.live && syn.v[i].held;
     }
     syn.any_held = held;
+    syn.op_note = v ? v->born : 0u;
     if (v && v->drum_id)
         p = drum[v->drum_id];
     for (k = 0; k < 6u; k++) {
@@ -593,7 +597,7 @@ static void syn_c1_job(uint32_t parts)
 #define SYN_C1_HAND 6u
 static uint32_t syn_split(uint32_t sounding)
 {
-    uint32_t cost[1 + SYN_TRACKS], own = 20, all = 0, best = 0, lo, m, t, e, i;
+    uint32_t cost[1 + SYN_TRACKS], own = 20, all = 0, best = 0, lo, m, t, i;
     for (t = 0; t <= SYN_TRACKS; t++) {
         const uint8_t *on = t ? fx.ton[t - 1u] : fx.lon;
         cost[t] = 0;
@@ -601,13 +605,11 @@ static uint32_t syn_split(uint32_t sounding)
             continue;
         for (i = 0; i < SYN_VOICES; i++)
             cost[t] += syn.v[i].n.live && syn.v[i].part == t ? 10u : 0u;
-        cost[t] += (on[FX_DIST] ? 6u : 0u) + (on[FX_FILTER] ? 10u : 0u) + (on[FX_PHASER] ? 10u : 0u);
+        cost[t] += (on[FX_DIST] ? 7u : 0u) + (on[FX_FILTER] ? 13u : 0u) + (on[FX_PHASER] ? 10u : 0u);
     }
-    for (t = 0; t < FX_PARTS; t++) {
-        const uint8_t *on = t ? fx.ton[t - 1u] : fx.lon;
-        e = (on[FX_CHORUS] ? 13u : 0u) + (on[FX_DELAY] ? 14u : 0u) + (on[FX_REVERB] ? 30u : 0u);
-        own = own > 20u + e ? own : 20u + e;          /* (a shared effect runs once, whoever has it on) */
-    }
+    /* (a shared effect runs once, whoever has it on, and until it has rung out; ALL's own three run left and right) */
+    own += (fx.run[0] ? 13u : 0u) + (fx.run[1] ? 16u : 0u) + (fx.run[2] ? 30u : 0u);
+    own += (fx.all_lon[FX_DIST] ? 14u : 0u) + (fx.all_lon[FX_FILTER] ? 26u : 0u) + (fx.all_lon[FX_PHASER] ? 20u : 0u);
     own += cost[0];
     for (t = 1; t <= SYN_TRACKS; t++)
         all += cost[t];
@@ -640,6 +642,9 @@ static void syn_render(int32_t *out)
             syn_event(syn.q[syn.q_r].note, syn.q[syn.q_r].vel);
         syn.q_r = (uint8_t)((syn.q_r + 1u) % 32u);
     }
+    fx.pump.kit = 0;
+    for (i = 0; i <= SYN_TRACKS; i++)
+        fx.pump.kit |= (uint8_t)((part_patch(i)[FP_ALG] & KIT_FLAG) != 0u) << i;
     fx_begin();
     for (i = 0; i < SYN_VOICES; i++)      /* each part's LFO, once a block: the keys' always, a track's while it sounds */
         if (syn.v[i].n.live)

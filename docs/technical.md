@@ -5,7 +5,7 @@ What the [README](../README.md) leaves out: how things work inside, how to build
 Orrery was called orbit while it was made, and renamed for its first release because another FM-1 firmware has that name.
 The messages a computer sends it still begin with `orb`, and a backup from then is still taken.
 
-## FM KIT
+## The drum kits
 
 Instrument 21 uses places 101–105 (MIDI bank 0, programs 100–104). Clearing one restores its
 factory version. On upgrade, the old unmodified standalone FM KIT at 128 is removed when
@@ -14,7 +14,7 @@ Bits 0–5 still select effects. The store size and SysEx lengths are unchanged.
 Orrery backup to preserve kit routing. A DX7 voice alone carries only the kick. Older firmware
 cannot play the kit and can discard the flag when saving.
 
-`tools/instruments.py` derives seven patches per kit from DRUMS using algorithms 5, 1, 19, 22 and 32.
+`tools/instruments.py` holds seven patches per kit (`NEW_KITS`); snares and hats are an operator that feeds back on itself until it is noise.
 `src/kit.c` unpacks them once. Each kit has a distinct kick transpose, preserved through edits
 and renames. Changing that byte externally can change which set of drums plays. HOME uses
 the latest foreground drum for the operator picture and lights only that patch’s operators.
@@ -24,13 +24,19 @@ algorithm byte. The synth masks the algorithm to five bits and selects a patch a
 per voice while retaining the original key for note-off. Kit keys bypass glide and transpose.
 Live recording adds distinct notes to the nearest step. All four notes share one velocity.
 
-## The bank, and the update from 1.3
+## The bank, and the updates from 1.3 and 1.5.1
 
 The 105 sounds are written by `tools/instruments.py`; since 1.4 they are ordered by what a sound does in a song. The 1.3 bank is
 still in the firmware, only to recognise a store that holds it (`store_rebank` in `src/app.c`): at the first start places 1..105
 get the new bank, a sound of the old one that had been changed moves to the next empty place from 129 on, and one's own sounds,
 the loop with its sounds and the settings stay. `tests/smoke.mjs` does this with a store made by the 1.3.0 build
 (`tests/store13.mjs`).
+
+After 1.5.1 thirteen places have another sound: the five kits, and HOUSE PNO, STAB STR, OCTA LEAD, GATE VOX, RAVE STAB, MONO BASS,
+CLUB BASS and VIBES for HONKY TONK, PIZZICATO, VIBES, MARIMBA, KALIMBA, MUSIC BOX, BELLS and BROKEN. At the first start each of
+the old ones that is as it came makes room (`store_retire`); a changed one stays. A loop's tracks keep the sounds they were made
+with, except a kit: only its kick is kept with a track, so it becomes the kit in that place now. A copy of an old kit keeps its
+kick and gets the other drums of the kit that took its place (`kit_drum`). `tests/store15.mjs` made the store the test uses.
 
 ## What has been tested
 
@@ -44,8 +50,8 @@ alone and everything runs on one core, as before. Going back to the official fir
 
 ## The looper in detail
 
-The sequencer is one loop, one to four bars long (LENGTH), with four tracks in it; the picture is as many
-loops of one line (a circle, an eight, three, four). A track's RATE is how
+The sequencer is one loop, one to four bars long (LENGTH), with four tracks in it; in the picture it is
+once round the middle, with a mark where each bar begins. A track's RATE is how
 finely it divides the loop: in one bar a sixteenth track has 16 steps, an eighth track 8, a sixteenth-triplet
 track 24, so the tracks always come round together. The track picked is the
 instrument in the hands: it sounds as the keys do, so PRESETS and every page change it while it plays. Picking
@@ -54,8 +60,8 @@ its sound back. REC records onto the picked track (held: empties it). Pressed on
 played. Stopped, it waits: the first key starts the loop and is its first note, and what is played after lands in
 the step nearest to it and lasts as long as its key was held (a note has its length in steps; GATE is the
 share of it that sounds, for all of them together; the track's next note ends it at the latest); a quiet tick marks every beat, higher on the bar's first, and the red dot beside REC
-shows it. Every track is drawn in its instrument's colour, as on HOME: a note is a small ring, full while it sounds, and the track's line lights up and swings with it; a track without a sound yet is grey, a silent one dashed; PLAY stops it when the bar is over (its light red and green in turn until then, and no more is recorded; pressed again, or on the first half beat of a bar: at once; REC: it goes on). REC pressed again it says STEP: the loop stands still, a step a key or chord,
-and SEL leaves a step empty. Once more: off. LENGTH below one bar is FREE, to be had while the loop is empty and stands still (and kept with it): the first
+shows it. The picked track is drawn large, its line further out the higher the note; the others are small rings inside. Every track is in its instrument's colour, as on HOME: a note is a small ring, full while it sounds, and the track's line lights up and swings with it; a track without a sound yet is grey, a silent one dashed; PLAY stops it when the bar is over (its light red and green in turn until then, and no more is recorded; pressed again, or on the first half beat of a bar: at once; REC: it goes on). REC pressed again it says STEP: the loop stands still, a step a key or chord,
+and SEL leaves a step empty. Once more: off. The arpeggiator runs over the loop, its steps taken from the loop's clock; with REC on, its notes go into the picked track, and REC off lets them go. LENGTH below one bar is FREE, to be had while the loop is empty and stands still (and kept with it): the first
 recording then has no beat. The first key begins it, REC or PLAY ends it (half a minute at most; SEL + REC throws it away), and it becomes one to
 four bars and a tempo of 30 to 300: the number of bars that puts the tempo nearest to 100 and the notes nearest to the picked track's steps, beats and
 half beats before the rest, three bars only when they fit clearly better (`free_bars` in `src/app.c`). REC is pressed early or late, so its moment is moved by up to a quarter of a second to where the notes fit best, and the loop goes on from the "one" the player meant. When the last track is emptied, it waits for a new one. SEL, while playing, silences the track and brings it back, at once, when it is let go. SEL held, on SEQ and HOME, makes the lowest four white keys (F G A B) the four tracks: one silent, or back, from the next bar on. SEL held and REC takes back

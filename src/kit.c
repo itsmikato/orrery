@@ -24,9 +24,15 @@ static void kit_init(void)
  * part patch, id zero. */
 static uint32_t kit_drum(const uint8_t *p, uint32_t id)
 {
-    if (id)
+    if (id) {
         for (uint32_t v = 1; v < INSTR_VER; v++)
             if (p[FP_TRNSP] == drum[v * KIT_N][FP_TRNSP])
                 return v * KIT_N + id;
+#ifdef WAS_N                              /* a copy of a kit from before (up to 1.5.1): the drums of the one in its place now */
+        for (uint32_t v = 1; v < INSTR_VER; v++)
+            if (p[FP_TRNSP] == (WAS[v].vmem[117] & 127u))
+                return v * KIT_N + id;
+#endif
+    }
     return id;
 }

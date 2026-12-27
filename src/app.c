@@ -24,14 +24,11 @@
  * (a built-in instrument goes to your first empty place in 129..256), the patterns and
  * GLO's settings with it.
  * At power-on the start-up screen for two seconds, or until the first touch. The battery: bottom right. */
-#define Y_LABEL 8                         /* the values' labels (capitals' top) */
-#define Y_VALUE 24
-#define Y_GAUGE 46
 #define Y_FOOT 222
 #define PIC_CX 120                        /* the picture's centre */
 #define PIC_CY 132
 #define SEQ_CY 121                        /* ... the looper's and ARP's: as high as HOME's, their values are a thin strip too */
-#define PLAYED() (app.page == PG_HOME || app.page == PG_SEQ || app.page == PG_ARP)   /* the pages to play on: the picture first; the others: the numbers */
+#define PLAYED() (app.page == PG_HOME || app.page == PG_SEQ || app.page == PG_ARP || app.page == PG_FX)   /* the pages to play on: the picture first; the others: the numbers */
 
 enum { PG_HOME, PG_EDIT, PG_ENV, PG_LFO, PG_FX, PG_ARP, PG_SEQ, PG_GLO, NPAGES };
 enum { V_TONE, V_FEED, V_ATTACK, V_RELEASE,        /* the sound */
@@ -41,10 +38,11 @@ enum { V_TONE, V_FEED, V_ATTACK, V_RELEASE,        /* the sound */
        V_AMODE, V_AOCT, V_ARATE, V_AGATE,           /* the arpeggiator */
        V_SPAT, V_SRATE, V_SGATE, V_SLEN,            /* the sequencer */
        V_TEMPO, V_SWING, V_GLIDE, V_TRANS,          /* the instrument */
-       V_FX1, V_FX2, V_FX3, NVALUES,                /* the selected effect's three (their names: FX_INFO) */
+       V_FX1, V_FX2, V_FX3, V_FXFOR, NVALUES,       /* the selected effect's three (their names: FX_INFO), and whom it is for */
        V_NONE = 255 };                              /* a knob with nothing on this page */
 typedef struct { const char *label; int16_t lo, hi; uint8_t sign; const char *const *names; } value_t;
 static const char *const N_SHAPE[] = {"TRI", "SAW-", "SAW+", "SQR", "SIN", "S&H"};
+static const char *const N_FXFOR[] = {"TRACK 1", "TRACK 2", "TRACK 3", "TRACK 4", "ALL"};
 static const value_t VALUES[NVALUES] = {
     {"TONE", -64, 63, 1}, {"FEED", 0, 7, 0}, {"ATTACK", -50, 50, 1}, {"RELEASE", -50, 50, 1},
     {"RATIO", 0, 31, 0}, {"FINE", 0, 99, 0}, {"LEVEL", 0, 99, 0}, {"DETUNE", -7, 7, 1},
@@ -53,10 +51,12 @@ static const value_t VALUES[NVALUES] = {
     {"MODE", 0, AM_COUNT - 1, 0, N_AMODE}, {"OCT", 1, 4, 0}, {"RATE", 0, 5, 0, N_RATE}, {"GATE", 20, 100, 0},
     {"STEP", 1, SEQ_LONG, 0}, {"RATE", 0, 5, 0, N_RATE}, {"GATE", 20, 100, 0}, {"LENGTH", -1, 3, 0, N_BARS},
     {"TEMPO", 30, 300, 0}, {"SWING", 50, 75, 0}, {"GLIDE", 0, 99, 0}, {"TRANSP", -12, 12, 1},
-    {"", 0, 100, 0}, {"", 0, 100, 0}, {"", 0, 100, 0},
+    {"", 0, 100, 0}, {"", 0, 100, 0}, {"", 0, 100, 0}, {"FOR", 0, SEQ_TRACKS, 0, N_FXFOR},
 };
 static void draw_sound(void);
 static void app_track(uint32_t to);
+static void fx_let_go(void);
+static void cmp_let_go(void);
 static void app_say(const char *word, uint16_t col);
 static const char *const FEEL_NAME[TOUCH_FEELS] = {"LIGHT", "MEDIUM", "HEAVY", "FIXED"};   /* the TOUCH setting */
 static void draw_env(void);
@@ -66,13 +66,14 @@ static void draw_fx(void);
 /* the effects, in the chain's order: the name, the short name under its point, its three values' names; a
  * first value that is a type has its three names */
 static const char *const N_FTYPE[] = {"LOW", "BAND", "HIGH"}, *const N_RTYPE[] = {"ROOM", "HALL", "PLATE"};
-static const struct { const char *name, *tag, *label[3]; const char *const *types; } FX_INFO[FX_N] = {
+static const struct { const char *name, *tag, *label[3]; const char *const *types; } FX_INFO[FX_ALL_N] = {
     {"DISTORTION", "DIST", {"GAIN", "TONE", "LEVEL"}, 0},
     {"FILTER", "FILT", {"TYPE", "CUTOFF", "RESO"}, N_FTYPE},
     {"PHASER", "PHAS", {"RATE", "DEPTH", "MIX"}, 0},
     {"CHORUS", "CHOR", {"RATE", "DEPTH", "MIX"}, 0},
     {"DELAY", "DLY", {"TIME", "REPEAT", "MIX"}, 0},
     {"REVERB", "REV", {"TYPE", "DECAY", "MIX"}, N_RTYPE},
+    {"PUMP", "PUMP", {"DEPTH", "TIME", ""}, 0},   /* (ALL's only) */
 };
 static void draw_arp(void);
 static void draw_seq(void);
@@ -82,7 +83,7 @@ static const page_t PAGES[NPAGES] = {
     {B_EDIT, {V_RATIO, V_FINE, V_LEVEL, V_DETUNE}, draw_sound},
     {B_ENV, {V_OATK, V_ODEC, V_OSUS, V_OREL}, draw_env},
     {B_LFO, {V_LRATE, V_LSHAPE, V_LPITCH, V_LLEVEL}, draw_lfo},
-    {B_FX, {V_FX1, V_FX2, V_FX3, V_NONE}, draw_fx},
+    {B_FX, {V_FX1, V_FX2, V_FX3, V_FXFOR}, draw_fx},
     {B_ARP, {V_AMODE, V_AOCT, V_ARATE, V_AGATE}, draw_arp},
     {B_SEQ, {V_SPAT, V_SRATE, V_SGATE, V_SLEN}, draw_seq},
     {B_GLO, {V_TEMPO, V_SWING, V_GLIDE, V_TRANS}, draw_glo},
@@ -156,6 +157,15 @@ static struct {
     uint8_t op_off;                       /* bit i: OP i + 1 is switched off (SEL) */
     uint8_t kit;                          /* KIT_FLAG or zero */
     uint8_t fx_sel;                       /* FX: the effect SELECT picked */
+    uint8_t fx_all;                       /* ... KNOB 4: it is ALL's (fx.all_on, all_p), not the sound's in the hands */
+    uint8_t fx_to;                        /* ... turned to that track + 1, which is picked as soon as the knob rests (0: none) */
+    uint32_t fx_to_at;                    /* ... turned last then (ms) */
+    uint32_t fx_down;                     /* ... SEL switched the effect and is still down, since then (ms; 0: no); */
+    uint8_t fx_down_all;                  /* ... whose effect that was: ALL's */
+    uint32_t k_at[4];                     /* when each of the four knobs last moved (ms): turned fast they take larger steps */
+    uint32_t vals_until;                  /* EDIT, ENV: another operator was picked; GLO: just opened: the four numbers until then (ms) */
+    uint32_t cmp_t0;                      /* HOME: SEL held since (ms; 0: not, 1: done or something else): */
+    uint8_t cmp;                          /* ... the sound as it was before it was edited is in the hands (cmp_mine: as it is) */
     uint8_t cursor;                       /* SEQ: the step SELECT picked */
     uint8_t rec, rec_open;                /* SEQ: recording (1 REC: as it is played, 2 STEP: key by key); a step is taking the keys held now */
     uint32_t rec_from;                    /* ... and where the loop was when it began */
@@ -199,10 +209,10 @@ static struct {
     uint32_t pre_t0;                      /* PRESETS just chose another sound: its picture arrives from then (ms; 0: none) */
     uint32_t save_t0, saved_until;        /* SAVE: when it went down (0: up, 1: done); "SAVED" until then */
     uint32_t seq_saved_until;             /* SAVE on the SEQ page: "SEQUENCE SAVED" until then */
-    uint32_t seq_t0;                      /* SEQ: when the loop's length changed (0: long ago) and what it was */
-    uint8_t seq_was;
     uint32_t loud_ms;                     /* when something was last heard (ms; the audio context says it) */
     uint8_t key_note[NKEYS];              /* the note each held key started */
+    uint8_t arp_got;                      /* something of the arpeggio was recorded since REC was switched on */
+    uint8_t arp_was;                      /* the notes the arpeggiator let go as REC was pressed, while it is down */
     uint8_t key_live[NKEYS];              /* that key plays its note itself (not the arpeggiator's) */
     uint32_t keys;
     uint32_t buttons;
@@ -243,6 +253,16 @@ static uint32_t seq_free(void)
     return play.open || (play.free && !play.playing && app.rec != 2u && seq_empty());
 }
 
+/* FX: whose effects the page is about, the sound's in the hands (the picked track's) or ALL's */
+static uint8_t *fx_ons(void) { return app.fx_all ? fx.all_on : fx.on; }
+static uint8_t *fx_ps(void) { return app.fx_all ? fx.all_p[app.fx_sel] : fx.p[app.fx_sel]; }
+/* what KNOB k + 1 sets on this page (PUMP has two values) */
+static uint32_t page_value(uint32_t k)
+{
+    uint32_t id = PAGES[app.page].value[k];
+    return id == V_FX3 && app.fx_sel == FX_PUMP ? V_NONE : id;
+}
+static uint32_t fx_lit(void) { return fx_ons()[app.fx_sel]; }
 /* a value: where it lives. The envelope's times are shown as times (0 at once .. 99 slowest): the patch
  * holds rates, the other way round. DECAY is rates 2 and 3, SUSTAIN levels 2 and 3: one slope, one level */
 static int32_t val_get(uint32_t id)
@@ -277,7 +297,8 @@ static int32_t val_get(uint32_t id)
     case V_SWING: return play.swing;
     case V_GLIDE: return app.glide;
     case V_TRANS: return app.transpose;
-    default: return fx.p[app.fx_sel][id - V_FX1];
+    case V_FXFOR: return app.fx_to ? app.fx_to - 1 : app.fx_all ? (int32_t)SEQ_TRACKS : play.pattern;
+    default: return fx_ps()[id - V_FX1];
     }
 }
 static void val_set(uint32_t id, int32_t v)
@@ -346,10 +367,6 @@ static void val_set(uint32_t id, int32_t v)
         }
         if (seq_free())                   /* up from FREE: a loop as long as this says */
             play.free = 0;
-        if (play.bars != (uint8_t)(v + 1)) {   /* (the picture twists from the shape it had into the new one) */
-            app.seq_was = play.bars;
-            app.seq_t0 = hal_ms() | 1u;
-        }
         play.bars = (uint8_t)(v + 1);
         seq_relen();
         if (app.cursor >= play.pat[play.pattern].len)
@@ -359,7 +376,17 @@ static void val_set(uint32_t id, int32_t v)
     case V_SWING: play.swing = (uint8_t)v; break;
     case V_GLIDE: app.glide = (uint8_t)v; break;
     case V_TRANS: app.transpose = (int8_t)v; break;
-    default: fx.p[app.fx_sel][id - V_FX1] = (uint8_t)v; break;
+    case V_FXFOR:                         /* ALL at once; a track when the knob rests: the ones on the way there are not picked */
+        fx_let_go();
+        if (play.open && v < (int32_t)SEQ_TRACKS)
+            v = play.pattern;
+        app.fx_all = v == (int32_t)SEQ_TRACKS;
+        app.fx_to = app.fx_all || (uint32_t)v == play.pattern ? 0u : (uint8_t)(v + 1);
+        app.fx_to_at = hal_ms();
+        if (!app.fx_all && app.fx_sel >= FX_N)   /* (PUMP is ALL's) */
+            app.fx_sel = FX_N - 1;
+        break;
+    default: fx_ps()[id - V_FX1] = (uint8_t)v; break;
     }
 }
 /* as shown (b holds 12): RATIO 0 is a half, a fixed-frequency operator shows its decade in Hz */
@@ -385,6 +412,8 @@ static void val_text(uint32_t id, char *b)
             }
             strcat(b, "k");
         }
+    } else if (id == V_FXFOR && !(play.mode & PM_SEQ) && v < (int32_t)SEQ_TRACKS) {
+        strcpy(b, "SOUND");               /* (no looper: the sound in the hands, or all there is to hear) */
     } else if (VALUES[id].names) {
         strcpy(b, VALUES[id].names[v - VALUES[id].lo]);
     } else {
@@ -433,13 +462,44 @@ static void app_env_keep(void)
     }
 }
 
+/* FX: SEL switches the effect at once. Let go within FX_TAP it stays switched; held longer it goes back: on for a
+ * moment (or off for one). What is in DELAY and REVERB rings on either way */
+#define FX_TAP 350u
+static void fx_flip(uint32_t all)
+{
+    uint8_t *on = all ? fx.all_on : fx.on;
+    fx.tail |= (uint8_t)(1u << app.fx_sel);
+    on[app.fx_sel] ^= 1u;                 /* (after the bit: the audio may come in between) */
+}
+static void fx_let_go(void)               /* SEL is up, or something else is about to change what it switched */
+{
+    if (app.fx_down && (int32_t)(hal_ms() - app.fx_down) >= (int32_t)FX_TAP)
+        fx_flip(app.fx_down_all);
+    app.fx_down = 0;
+}
+static void fx_pick(void)                 /* KNOB 4 has come to rest: that track */
+{
+    uint32_t to = app.fx_to;
+    app.fx_to = 0;
+    if (!to || play.open)                 /* (a free recording stays on its track) */
+        return;
+    app.take_open = 0;                    /* (as SELECT does on SEQ) */
+    app_track(to - 1u);
+    app.cursor = 0;
+    app.rec_open = 0;
+}
+
 static void app_load(uint32_t voice)
 {
     const sound_t *sd;
     uint32_t f;
+    if (!app.fx_down_all)
+        app.fx_down = 0;                  /* (another sound, with its own effects) */
+    fx.tail = 0;
     app.voice = (uint8_t)(voice % NSLOTS);
     if (!store.sound[app.voice].used)
         app.voice = 0;                    /* (an empty place: nothing to load) */
+    app.cmp = 0;
     if (app.voice < INSTR_N)
         app.ver[app.voice / INSTR_VER] = app.voice % INSTR_VER;
     sd = &store.sound[app.voice];
@@ -459,10 +519,15 @@ static void app_load(uint32_t voice)
 
 typedef struct { sound_t s; uint8_t voice, op_off; } kept_t;
 static kept_t trk[SEQ_TRACKS];            /* the tracks' kept sounds (app_track) */
+static kept_t cmp_mine;                   /* the sound in the hands while the one before it is heard (app.cmp) */
 /* the sound in the hands, as it is now with every edit, into a kept one; and a kept one back into the hands */
 static void kept_from_hands(kept_t *e)
 {
     uint32_t f;
+    if (app.cmp) {                        /* (the one before is only listened to) */
+        *e = cmp_mine;
+        return;
+    }
     memcpy(e->s.patch, app.base, FP_SIZE);
     e->s.tone = app.tone;
     e->s.attack = app.attack;
@@ -478,6 +543,7 @@ static void kept_from_hands(kept_t *e)
 static void kept_to_hands(const kept_t *e)
 {
     uint32_t f;
+    app.cmp = 0;
     memcpy(app.base, e->s.patch, FP_SIZE);
     app.kit = e->s.fx_on & KIT_FLAG;
     app.tone = e->s.tone;
@@ -488,6 +554,116 @@ static void kept_to_hands(const kept_t *e)
     memcpy(fx.p, e->s.fx_p, sizeof fx.p);
     app.voice = e->voice;
     app.op_off = e->op_off;
+}
+/* ... and heard from now on. Notes that sound go on, unless its operators are wired another way (syn_cut) */
+static void kept_play(const kept_t *e)
+{
+    uint32_t alg = app.base[FP_ALG], kit = app.kit;
+    kept_to_hands(e);
+    app_env_keep();
+    fx.tail = 0;
+    if (app.base[FP_ALG] != alg || app.kit != kit)
+        syn_cut();
+    app_apply();
+}
+
+/* EDITS. A sound that was changed and not saved is not lost by going to another: PRESETS and ALGORITHM bring it back
+ * as it was left, until it is switched off (the last EDITS_N of them). A sound picked over MIDI comes as it is stored */
+#define EDITS_N 16u
+static struct { kept_t k; uint32_t at; } edits[EDITS_N];   /* at: the higher, the later it was left; 0: free */
+static uint32_t edits_at;
+static kept_t undone;                     /* what SEL + HOME took back, to bring it back */
+/* the sound in the hands is not as its place holds it */
+static uint32_t hands_edited(void)
+{
+    const sound_t *sd = &store.sound[app.voice % NSLOTS];
+    uint32_t f, on = app.kit;
+    for (f = 0; f < FX_N; f++)
+        on |= (uint32_t)(fx.on[f] & 1u) << f;
+    return sd->used == 1u && (memcmp(sd->patch, app.base, FP_SIZE) || sd->tone != app.tone || sd->attack != app.attack ||
+                              sd->release != app.release || sd->fx_on != on || memcmp(sd->fx_p, fx.p, sizeof fx.p));
+}
+/* ... or sounds otherwise: an operator is switched off (SAVE does not keep that) */
+static uint32_t hands_other(void) { return app.op_off || hands_edited(); }
+/* the hands hold a sound of another name than their place: one only heard, from a computer (app_sysex) */
+static uint32_t hands_heard(void) { return memcmp(store.sound[app.voice % NSLOTS].patch + FP_NAME, app.base + FP_NAME, 10) != 0; }
+static void edit_free(uint32_t voice)
+{
+    uint32_t i;
+    for (i = 0; i < EDITS_N; i++)
+        if (edits[i].at && edits[i].k.voice == voice)
+            edits[i].at = 0;
+}
+static void edit_drop(uint32_t voice)     /* that place has another sound now */
+{
+    edit_free(voice);
+    if (undone.voice == voice)
+        undone.s.used = 0;
+}
+/* HOME, SEL held: the sound as its place holds it, to hear what the edits did; let go: with them */
+static void cmp_start(void)
+{
+    kept_t was;
+    kept_from_hands(&cmp_mine);
+    memset(&was, 0, sizeof was);
+    was.s = store.sound[app.voice % NSLOTS];
+    was.voice = app.voice;
+    kept_play(&was);
+    app.cmp = 1;
+    app_say("BEFORE", C_ORANGE);
+}
+static void cmp_let_go(void)
+{
+    if (!app.cmp)
+        return;
+    kept_play(&cmp_mine);
+    app_say("AFTER", C_WHITE);
+}
+/* SEL + HOME: the edits away, for good; again: back */
+static void cmp_undo(void)
+{
+    cmp_let_go();
+    if (hands_other()) {
+        cmp_start();
+        app.cmp = 0;                      /* (it stays) */
+        edit_free(app.voice);             /* (older ones, when it was picked over MIDI) */
+        undone = cmp_mine;
+        app_say("UNDONE", C_ORANGE);
+    } else if (undone.s.used && undone.voice == app.voice) {
+        kept_play(&undone);
+        undone.s.used = 0;
+        app_say("REDONE", C_WHITE);
+    }
+}
+static void edit_leave(void)              /* the hands are about to take another sound */
+{
+    uint32_t i, to = 0;
+    if (!app.fx_down_all)                 /* (ALL's goes on over the next sound) */
+        fx_let_go();
+    cmp_let_go();
+    if (!hands_other() || hands_heard())
+        return;
+    for (i = 0; i < EDITS_N; i++) {
+        if (edits[i].at && edits[i].k.voice == app.voice) {
+            to = i;
+            break;
+        }
+        if (edits[i].at < edits[to].at)
+            to = i;
+    }
+    kept_from_hands(&edits[to].k);
+    edits[to].at = ++edits_at;
+}
+static void app_pick(uint32_t voice)      /* the panel picks a sound: with the edits it was left with */
+{
+    uint32_t i;
+    edit_leave();
+    app_load(voice);
+    for (i = 0; i < EDITS_N; i++)
+        if (edits[i].at && edits[i].k.voice == app.voice) {
+            kept_play(&edits[i].k);
+            edits[i].at = 0;
+        }
 }
 /* a track that was left sounds on with its kept sound: give it to the synth as the track's part */
 static void trk_sound(uint32_t t)
@@ -507,6 +683,8 @@ static void app_track(uint32_t to)
     uint32_t from = play.pattern, lk;
     if (to >= SEQ_TRACKS || to == from || from >= SEQ_TRACKS)
         return;
+    fx_let_go();                          /* (an effect on only while SEL is held is not kept) */
+    cmp_let_go();
     kept_from_hands(&trk[from]);          /* the one left: its sound, to edit again later ... */
     trk_sound(from);                      /* ... and as it sounds, for the track to play on with */
     lk = hal_lock();
@@ -889,6 +1067,32 @@ static int store_put_moved(void)
 /* SAVE: the sound, with its effects, into place dst (the place it is in); the
  * settings and the patterns with it. Only the pieces of the store those lie in are written */
 static int place_is_first(uint32_t k);
+/* a copy of one of the instruments gets a number after its name, the first that no sound has: "SOFT PLU 2" (ten
+ * characters: the name makes room). It keeps the instrument's look (look_of) */
+static void name_copy(uint8_t *name)
+{
+    uint8_t to[10];
+    uint32_t n, i, len = 10, k;
+    while (len && name[len - 1u] == ' ')
+        len--;
+    for (n = 2; n < 100u; n++) {
+        memset(to, ' ', sizeof to);
+        i = len < 8u ? len : 8u;
+        memcpy(to, name, i);
+        while (i && to[i - 1u] == ' ')
+            i--;
+        i += n < 10u || i < 8u;           /* (from 10 on a long name has no room for the space: "SOFT PLU10") */
+        if (n >= 10u)
+            to[i++] = (uint8_t)('0' + n / 10u);
+        to[i] = (uint8_t)('0' + n % 10u);
+        for (k = 0; k < NSLOTS && !(store.sound[k].used && !memcmp(store.sound[k].patch + FP_NAME, to, 10)); k++)
+            ;
+        if (k == NSLOTS)
+            break;
+    }
+    if (n < 100u)
+        memcpy(name, to, 10);
+}
 static void app_save(uint32_t dst)
 {
     sound_t *sd;
@@ -904,7 +1108,11 @@ static void app_save(uint32_t dst)
             app_say("NO SPACE", C_RED);
             return;
         }
+        if (!hands_heard())               /* (a sound that was heard from a computer has a name of its own) */
+            name_copy(app.base + FP_NAME);
     }
+    edit_drop(app.voice);
+    edit_drop(dst);
     sd = &store.sound[dst];
     memcpy(sd->patch, app.base, FP_SIZE);
     sd->tone = app.tone;
@@ -1006,6 +1214,39 @@ static int store_renew(void)
             place_first(i);
     return 1;
 }
+#ifdef WAS_N
+/* s is what row w of WAS says: a sound the bank had in that place up to 1.5.1, as it came */
+static int sound_was(const sound_t *s, uint32_t w)
+{
+    uint8_t p[FP_SIZE];
+    if (s->used != 1u || s->tone || s->attack || s->release || s->fx_on != (WAS[w].on | (WAS[w].at >= KIT_FIRST ? KIT_FLAG : 0u)) ||
+        memcmp(s->fx_p, WAS[w].p, sizeof s->fx_p))
+        return 0;
+    syn_unpack(p, WAS[w].vmem);
+    return !memcmp(p, s->patch, FP_SIZE);
+}
+/* A store with such sounds in it: each that is as it came makes room for the one that is there now; one that was
+ * changed stays. A loop's track keeps the sound it was made with, but for a kit: of a kit only the kick is kept with a
+ * track, the other drums are the firmware's, so it gets the kit that is in its place now, all of it.
+ * Returns 0: none was there */
+static int store_retire(void)
+{
+    uint32_t w, t, any = 0;
+    for (w = 0; w < WAS_N; w++) {
+        uint32_t at = WAS[w].at;
+        if (sound_was(&store.sound[at], w)) {
+            place_first(at);
+            any = 1;
+        }
+        for (t = 0; at >= KIT_FIRST && store.trk.magic == TRK_MAGIC && t < SEQ_TRACKS; t++)
+            if (place_is_first(at) && sound_was(&store.trk.t[t].s, w)) {
+                store.trk.t[t].s = store.sound[at];
+                any = 1;
+            }
+    }
+    return (int)any;
+}
+#endif
 #ifdef PREV_N
 /* Place k holds the sound the bank before had there, as it came */
 static int place_is_prev(uint32_t k)
@@ -1179,6 +1420,7 @@ static void app_midi(uint32_t status, uint32_t d1, uint32_t d2)
             app.pre_t0 = hal_ms() | 1u;
             orbits_enter(v > app.voice ? -1 : 1);
         }
+        edit_leave();
         app_load(v);
     }
 }
@@ -1292,6 +1534,7 @@ static uint32_t imp_end(uint32_t n)       /* 1 loaded, 0 failed, 2 no room */
     }
     app.imp_lo = 255;
     app.imp_hi = 0;
+    edit_leave();                         /* (the first of them comes into the hands) */
     for (i = 0; i < n; i++) {
         sound_t *sd;
         k = imp.dst[i];
@@ -1316,6 +1559,7 @@ static uint32_t imp_end(uint32_t n)       /* 1 loaded, 0 failed, 2 no room */
                                                      !j && (f == FX_FILTER || f == FX_REVERB) ? 2 : 100);
         }
         sd->used = 1;
+        edit_drop(k);
         if (first == NSLOTS)
             first = k;
         if (k < app.imp_lo)
@@ -1348,6 +1592,7 @@ static void app_sysex(const uint8_t *p, uint32_t n)
         break;
     case 1:
         if (n == 5u + 129u && imp_voice_ok(p + 5)) {
+            edit_leave();
             app.kit = 0;
             syn_unpack(app.base, p + 5);
             syn_tidy(app.base);
@@ -1394,6 +1639,7 @@ static void app_sysex(const uint8_t *p, uint32_t n)
             k = (uint32_t)p[5] << 7 | p[6];
             if (k < NSLOTS) {
                 ok = 1;
+                edit_drop(k);
                 if (k < INSTR_N) {        /* one of the instruments: as it came */
                     sound_t *sd = &store.sound[k];
                     place_first(k);
@@ -1741,17 +1987,23 @@ static void app_init(void)
         app.voice = store.voice;
         /* Retire only the exact standalone factory kit. Leave edits and unrelated
          * imports in 128 intact. Track snapshots follow their names below. */
-        if (store.sound[127].used && place_is_first(KIT_FIRST) &&
-            !memcmp(&store.sound[127], &store.sound[KIT_FIRST], sizeof(sound_t)) &&
-            !store.sound[KIT_FIRST].tone && !store.sound[KIT_FIRST].attack &&
+        if (store.sound[127].used && !memcmp(&store.sound[127], &store.sound[KIT_FIRST], sizeof(sound_t)) &&
+#ifdef WAS_N
+            sound_was(&store.sound[KIT_FIRST], 0)) {
+#else
+            place_is_first(KIT_FIRST) && !store.sound[KIT_FIRST].tone && !store.sound[KIT_FIRST].attack &&
             !store.sound[KIT_FIRST].release && store.sound[KIT_FIRST].fx_on == KIT_FLAG &&
             !memcmp(store.sound[KIT_FIRST].fx_p, FX_USUAL, sizeof store.sound[KIT_FIRST].fx_p)) {
+#endif
             place_first(127);
             if (app.voice == 127u)
                 app.voice = KIT_FIRST;
             store_whole = 0;
         }
-        renewed = (uint32_t)store_renew();
+#ifdef WAS_N
+        renewed = (uint32_t)store_retire();
+#endif
+        renewed |= (uint32_t)store_renew();
 #ifdef PREV_N
         renewed |= (uint32_t)store_rebank();
 #endif
@@ -1848,6 +2100,57 @@ static void app_mode(uint32_t mode)
     hal_unlock(s);
     play_restart();
     app.rec = app.rec_open = 0;
+}
+
+/* the arpeggiator on (its notes gone, no HOLD) or off, whatever the loop does */
+static void app_arp(uint32_t on)
+{
+    uint32_t s = hal_lock();
+    play.mode = (uint8_t)(on ? play.mode | PM_ARP : play.mode & ~PM_ARP);
+    play.nkeys = 0;
+    play.hold = 0;
+    play.arp_stop = 0;
+    hal_unlock(s);
+    play_arp_restart();
+}
+
+/* ARP or SEQ pressed: its mode on. What runs goes on: the loop under a new arpeggio; under a new loop an arpeggio
+ * that holds its notes, and then the keys are for playing (LOOP). What does not run ends */
+static void app_mode_on(uint32_t mode)
+{
+    if (mode == PM_ARP && !(play.mode & PM_ARP)) {
+        if ((play.mode & PM_SEQ) && play.playing && !play.open)
+            app_arp(1);
+        else
+            app_mode(PM_ARP);
+    } else if (mode == PM_SEQ && (play.mode & PM_ARP)) {
+        uint32_t s;
+        if (play.hold && play.nkeys) {
+            s = hal_lock();
+            play.mode |= PM_SEQ;
+            play.hold = 2;
+            hal_unlock(s);
+        } else if (play.mode & PM_SEQ) {
+            app_arp(0);
+        } else {
+            app_mode(PM_SEQ);
+        }
+    } else if (mode == PM_SEQ && !(play.mode & PM_SEQ)) {
+        app_mode(PM_SEQ);
+    }
+}
+static void app_mode_off(uint32_t mode)   /* held: off; the other goes on */
+{
+    if (mode == PM_ARP) {
+        app_arp(0);
+    } else {
+        uint32_t s = hal_lock();
+        play.mode &= (uint8_t)~PM_SEQ;
+        play.playing = 0;
+        hal_unlock(s);
+        play_restart();
+        app.rec = app.rec_open = 0;
+    }
 }
 
 /* SEQ: a track as it was before the last thing done to it: before what was recorded since REC was switched on,
@@ -1948,6 +2251,64 @@ static void app_record(uint32_t note, uint32_t vel)
             }
     }
     step_add(st, note, vel);
+}
+
+/* REC while the arpeggiator runs: what it plays goes into the picked track, a note a step, over what the step held (a
+ * kit's drums are added). An empty track takes the arpeggiator's RATE first. The loop stands still: it starts, with it.
+ * REC off: the arpeggio is in the loop now, so the arpeggiator lets its notes go */
+static void arp_record(void)
+{
+    static uint8_t to;                    /* into which track */
+    uint32_t t = play.pattern % SEQ_TRACKS, rec, lk, i;
+    if (play.arec && t != to && app.rec) {   /* another track picked: it ends here, nothing is written over that one */
+        app.rec = 0;
+        app_say("OFF", C_GREY);
+    }
+    rec = app.rec == 1u && play.mode == (PM_ARP | PM_SEQ) && !play.open;
+    if (rec && play.nkeys && !play.arp_stop && !play.playing) {
+        play.playing = 1;
+        play_restart();
+        app.rec_open = 0;
+    }
+    rec = rec && play.playing;
+    if (rec && (play.hold != 2u || play.nkeys) && play.trate[t] != play.arp_rate) {
+        for (i = 0; i < SEQ_LONG && !step_n(seq_step(t, i)); i++)
+            ;
+        if (i == SEQ_LONG) {
+            take_begin();
+            lk = hal_lock();
+            play.trate[t] = play.arp_rate;
+            seq_relen();
+            hal_unlock(lk);
+        }
+    }
+    while (play.ar != play.aw) {
+        uint32_t e = play.ar % 16u;
+        if (play.arec && to == t) {       /* (the last ones too, when REC was switched off just now) */
+            seq_step_t *st = seq_step(t, play.aev[e].step);
+            uint32_t len = SEQ_BEAT * RATE_NUM[play.arp_rate % 6u] / RATE_DEN[play.arp_rate % 6u] / 100u * play.arp_gate;
+            take_begin();
+            if (!app.kit)
+                st->n = 0;
+            step_add(st, play.aev[e].note, play.aev[e].vel);
+            st->off = (uint8_t)(app.kit ? 0u : (seq_steps_of(t, len) - 1u) << 1);
+            app.arp_got = 1;
+        }
+        play.ar++;
+    }
+    if (!rec && app.arp_got) {
+        app.arp_got = 0;
+        if (play.mode == (PM_ARP | PM_SEQ)) {   /* (the looper switched off: nothing else plays it) */
+            app.arp_was = play.nkeys;
+            lk = hal_lock();
+            play.nkeys = 0;
+            hal_unlock(lk);
+        }
+    }
+    if (!rec)
+        play.arec_at = 0;
+    to = (uint8_t)t;
+    play.arec = (uint8_t)rec;
 }
 
 /* LENGTH on FREE, the loop empty: its first recording is played without a beat. The first key begins it, REC (or PLAY)
@@ -2097,10 +2458,6 @@ static void free_end(void)                /* it is a loop now, and goes on from 
     hal_unlock(lk);
     app.cursor = 0;
     app.rec_open = 0;
-    if (play.bars != 1u) {                /* (the picture: from the one ring it was) */
-        app.seq_was = 1;
-        app.seq_t0 = hal_ms() | 1u;
-    }
     g_int(take1.said, play.tempo);
     strcat(take1.said, " BPM");
     app_say(take1.said, C_WHITE);
@@ -2127,7 +2484,7 @@ static void app_sel_undo(void)
 static const uint8_t TRACK_KEY[SEQ_TRACKS] = {0, 2, 4, 6};
 static int app_track_keys(void)
 {
-    return ((app.buttons >> B_SEL) & 1u) && play.mode == PM_SEQ && play.playing && !play.open && (app.page == PG_SEQ || app.page == PG_HOME);
+    return ((app.buttons >> B_SEL) & 1u) && (play.mode & PM_SEQ) && play.playing && !play.open && (app.page == PG_SEQ || app.page == PG_HOME);
 }
 /* track t is drawn silent: one waiting for the bar goes to and fro between the two */
 static uint32_t track_dark(uint32_t t)
@@ -2138,7 +2495,7 @@ static uint32_t track_dark(uint32_t t)
 static void app_input(void)
 {
     hal_input_t in;
-    uint32_t k, pressed, released, changed = 0;
+    uint32_t k, pressed, released, changed = 0, arp_play;
     hal_input(&in);
     syn.master = in.master;
     if (!in.battery && app.battery && !in.usb_power)
@@ -2180,6 +2537,8 @@ static void app_input(void)
             play.bars = 1;
             play.free = 0;
             seq_relen();
+            memset(edits, 0, sizeof edits);
+            undone.s.used = 0;
             app_load(0);
             store_settings();
             loop_saved(!store_put(0, sizeof store));
@@ -2188,9 +2547,10 @@ static void app_input(void)
             app_say("FACTORY RESET", C_ORANGE);
         }
     }
-    if (play.mode == PM_SEQ && app.page == PG_SEQ) {   /* SEQ: REC held 0.7 s empties the picked track, playing or not (the others go on) */
+    if ((play.mode & PM_SEQ) && app.page == PG_SEQ) {   /* SEQ: REC held 0.7 s empties the picked track, playing or not (the others go on) */
         if (!(in.buttons & (1u << B_REC))) {
             app.rec_t0 = 0;
+            app.arp_was = 0;
         } else if (in.buttons & (1u << B_SEL)) {
             app.rec_t0 = 1;               /* (SEL + REC: not this) */
         } else if (!app.rec_t0) {
@@ -2203,6 +2563,9 @@ static void app_input(void)
             memset(play.more[play.pattern % SEQ_TRACKS], 0, sizeof play.more[0]);
             if (!play.playing)
                 app.cursor = 0;
+            if (app.arp_was && (play.mode & PM_ARP) && !play.nkeys)
+                play.nkeys = app.arp_was;   /* (the arpeggio that was being recorded, too: this press let it go) */
+            app.arp_was = 0;
             app.rec = app.rec_was ? app.rec_was : 1u;   /* (and ready to be filled again, the way it was being filled) */
             app.rec_open = 0;
             app.note = "CLEARED";
@@ -2234,18 +2597,43 @@ static void app_input(void)
         }
     }
 
-    /* the page buttons. ARP and SEQ also switch their mode on (and the other off); only holding the button
+    /* HOME, SEL held (while the loop plays longer: SEL and a key are its mutes): the sound before the edits. Anything
+     * else that is touched meanwhile is for the sound as it is */
+    if (!(in.buttons & (1u << B_SEL))) {
+        cmp_let_go();
+        app.cmp_t0 = 0;
+    } else if ((pressed & (1u << B_HOME)) && !(pressed & (1u << B_SEL)) && app.page == PG_HOME) {
+        app.cmp_t0 = 1;
+        cmp_undo();
+    } else {
+        uint32_t other = (in.buttons & ~(1u << B_SEL)) | (app_track_keys() ? in.keys & ~app.keys : 0u);
+        for (k = 0; k < NE; k++)
+            other |= in.enc[k] != 0;
+        if (other || app.page != PG_HOME) {
+            cmp_let_go();
+            app.cmp_t0 = 1;
+        } else if (pressed & (1u << B_SEL)) {
+            app.cmp_t0 = hal_ms() | 2u;
+        } else if (app.cmp_t0 > 1u && (int32_t)(hal_ms() - app.cmp_t0) > (app_track_keys() ? 700 : 350)) {
+            app.cmp_t0 = 1;
+            if (hands_other())
+                cmp_start();
+        }
+    }
+
+    /* the page buttons. ARP and SEQ also switch their mode on; only holding the button
      * switches it off again, so it goes on running under the other pages */
     for (k = 0; k < NPAGES; k++) {
         if (!(pressed & (1u << PAGES[k].button)))
             continue;
         if (k == PG_ARP || k == PG_SEQ) {
-            uint32_t mode = k == PG_ARP ? PM_ARP : PM_SEQ;
-            if (play.mode != mode)
-                app_mode(mode);
+            app_mode_on(k == PG_ARP ? PM_ARP : PM_SEQ);
             app.mode_t0 = hal_ms() | 2u;
         }
+        if (app.page != k)
+            app.hot_until = hal_ms() - 1000u;   /* (a knob turned on the page before says nothing about this one) */
         app.page = (uint8_t)k;
+        app.vals_until = hal_ms() + (k == PG_GLO ? 2000u : 0u);   /* (GLO: how it is set, to be read without turning anything) */
     }
     if (!(in.buttons & (1u << B_SEL)) || app.page != PG_ARP) {   /* ARP: SEL held 0.7 s: no HOLD, no LOOP, the notes let go: */
         app.sel_t0 = 0;                                          /* it plays the keys held down, as at first */
@@ -2257,7 +2645,7 @@ static void app_input(void)
         play.hold = 0;
         play.nkeys = 0;
         hal_unlock(lk);
-        play_restart();
+        play_arp_restart();
         app_say("OFF", C_GREY);
     }
     if (!(in.buttons & (1u << B_FX))) {   /* FX held 0.7 s: every effect off */
@@ -2266,31 +2654,37 @@ static void app_input(void)
         app.fx_t0 = hal_ms() | 2u;
     } else if (app.fx_t0 != 1u && (int32_t)(hal_ms() - app.fx_t0) > 700) {
         app.fx_t0 = 1;
-        memset(fx.on, 0, sizeof fx.on);
+        app.fx_down = 0;
+        fx.tail = 0;
+        memset(fx.all_on, 0, sizeof fx.all_on);   /* (ALL's always: it is over everything; the sound's unless the page is about ALL) */
+        if (!app.fx_all)
+            memset(fx.on, 0, sizeof fx.on);
     }
     if (!(in.buttons & (1u << B_ARP | 1u << B_SEQ))) {   /* ARP or SEQ held 0.7 s: that mode off, and HOME */
         app.mode_t0 = 0;
     } else if (app.mode_t0 > 1u && (int32_t)(hal_ms() - app.mode_t0) > 700) {
         uint32_t mode = in.buttons & (1u << B_ARP) ? PM_ARP : PM_SEQ;
         app.mode_t0 = 1;
-        if (play.mode == mode) {
-            app_mode(PM_OFF);
+        if (play.mode & mode) {
+            app_mode_off(mode);
             app.page = PG_HOME;
         }
     }
-    if (play.mode == PM_ARP && (pressed & (1u << B_PLAY))) {   /* PLAY / STOP: the arpeggiator stops with its notes */
+    /* PLAY / STOP: the arpeggiator's when it runs alone, and on its page; else the loop's */
+    arp_play = (play.mode & PM_ARP) && (!(play.mode & PM_SEQ) || app.page == PG_ARP);
+    if (arp_play && (pressed & (1u << B_PLAY))) {              /* the arpeggiator stops with its notes */
         play.arp_stop = !play.arp_stop;                        /* kept, and starts again from the first */
-        play_restart();
+        play_arp_restart();
         app_say(play.arp_stop ? "STOP" : "PLAY", play.arp_stop ? C_ORANGE : C_WHITE);
     }
-    if (play.mode == PM_SEQ) {            /* the transport */
+    if (play.mode & PM_SEQ) {             /* the transport */
         if (play.open && app.page == PG_SEQ)
             in.enc[EN_SELECT] = 0;        /* (a free recording stays on its track) */
         if (play.open && play.opos >= FREE_MAX) {
             free_end();
             app.rec = 0;
         }
-        if (pressed & (1u << B_PLAY)) {
+        if ((pressed & (1u << B_PLAY)) && !arp_play) {
             if (play.open) {              /* (a free recording ends here too, and stands still: nothing of it sounds) */
                 play.playing = 0;
                 free_end();
@@ -2311,6 +2705,12 @@ static void app_input(void)
             /* SEL held, REC: the picked track as it was before the last recording (or emptying, or copy); again:
              * as it was before that was taken back */
             app_sel_undo();
+            if (play.arec) {              /* an arpeggio is being recorded: that ends, or it would write on; it plays on */
+                app.rec = 0;
+                app.arp_got = 0;
+                play.arec = 0;
+                play.ar = play.aw;
+            }
             if (play.open) {              /* a free recording: away with it, and ready for the next */
                 play.playing = 0;
                 play_restart();
@@ -2341,6 +2741,8 @@ static void app_input(void)
 
     /* SELECT: which one the page is about; SEL: that one off and on */
     if (in.enc[EN_SELECT] && (app.page == PG_EDIT || app.page == PG_ENV))
+        app.vals_until = hal_ms() + 1500u;
+    if (in.enc[EN_SELECT] && (app.page == PG_EDIT || app.page == PG_ENV))
         app.op = (uint8_t)clampi(app.op + (in.enc[EN_SELECT] > 0 ? 1 : -1), 0, 5);
     if (in.enc[EN_SELECT] && app.page == PG_SEQ && (in.buttons & (1u << B_SEL)) && !(pressed & (1u << B_SEL))) {
         /* SEL held, SELECT: the picked track's notes (and its rate) onto the next track that way, over what it
@@ -2369,8 +2771,12 @@ static void app_input(void)
         app.cursor = 0;
         app.rec_open = 0;
     }
+    if (app.fx_down && (!(in.buttons & (1u << B_SEL)) || app.page != PG_FX || in.enc[EN_SELECT]))
+        fx_let_go();
+    if (app.fx_to && (app.page != PG_FX || pressed || (in.keys & ~app.keys) || hal_ms() - app.fx_to_at > 220u))
+        fx_pick();
     if (in.enc[EN_SELECT] && app.page == PG_FX)
-        app.fx_sel = (uint8_t)clampi(app.fx_sel + (in.enc[EN_SELECT] > 0 ? 1 : -1), 0, FX_N - 1);
+        app.fx_sel = (uint8_t)clampi(app.fx_sel + (in.enc[EN_SELECT] > 0 ? 1 : -1), 0, (app.fx_all ? FX_ALL_N : FX_N) - 1);
     if (in.enc[EN_SELECT] && app.page == PG_GLO) {   /* how the keys feel; it keeps itself (keys_keep) */
         uint32_t to = (uint32_t)clampi((int32_t)touch_feel + (in.enc[EN_SELECT] > 0 ? 1 : -1), 0, (int32_t)TOUCH_FEELS - 1);
         if (to != touch_feel)
@@ -2379,7 +2785,7 @@ static void app_input(void)
     }
     if ((released & (1u << B_SEL)) && app.sel_did == 1u) {   /* SEL pressed and let go: the picked track, at once */
         app.sel_did = 0;
-        if (app.page == PG_SEQ && play.mode == PM_SEQ && play.playing) {
+        if (app.page == PG_SEQ && (play.mode & PM_SEQ) && play.playing) {
             uint32_t lk = hal_lock(), bit = 1u << play.pattern;
             play.mute ^= (uint8_t)bit;
             play.flip &= (uint8_t)~bit;
@@ -2393,7 +2799,9 @@ static void app_input(void)
     if (pressed & (1u << B_SEL)) {
         app.sel_did = 0;
         if (app.page == PG_FX) {
-            fx.on[app.fx_sel] ^= 1u;
+            fx_flip(app.fx_all);
+            app.fx_down = hal_ms() | 1u;
+            app.fx_down_all = app.fx_all;
         } else if (app.page == PG_EDIT || app.page == PG_ENV) {
             app.op_off ^= (uint8_t)(1u << app.op);
             changed = 1;
@@ -2445,7 +2853,8 @@ static void app_input(void)
     /* the keys: to the arpeggiator when it is on, else they play (and, recording, go into the pattern). The
      * arpeggiator and the pattern get the key itself: the octave and TRANSP are added as they play, so both
      * move what is running */
-    play.click = play.mode == PM_SEQ && app.rec == 1u && !play.open;   /* recording the loop as it is played: the beat is heard */
+    arp_record();
+    play.click = (play.mode & PM_SEQ) && app.rec == 1u && !play.open;   /* recording the loop as it is played: the beat is heard */
     if (play.shift != (int8_t)(12 * app.octave + app.transpose)) {
         play.shift = (int8_t)(12 * app.octave + app.transpose);
         for (k = 0; k < NKEYS; k++)       /* the notes held under the keys move with it */
@@ -2461,7 +2870,7 @@ static void app_input(void)
             app.key_note[k] = (uint8_t)clampi(KEY_LOWEST + (int32_t)k + (app.kit ? 0 : play.shift), 0, 127);
             app.glo_key = (int8_t)((int32_t)k - NKEYS / 2);
             app.glo_key_ms = hal_ms() | 1u;
-            app.key_live[k] = !(play.mode == PM_ARP && play.hold != 2u);
+            app.key_live[k] = !((play.mode & PM_ARP) && play.hold != 2u);
             if (!app.key_live[k]) {
                 play_arp_key(KEY_LOWEST + k, in.vel[k] ? in.vel[k] : 100u, 1);
             } else {
@@ -2470,7 +2879,7 @@ static void app_input(void)
                     app.note_until = hal_ms() + 450u;
                 }
                 syn_note(app.key_note[k], in.vel[k] ? in.vel[k] : 100u);   /* as hard as it was struck */
-                if (play.mode == PM_SEQ && app.rec) {
+                if ((play.mode & PM_SEQ) && app.rec) {
                     if (app.rec == 1u && !play.playing && seq_free())   /* ... or a free recording */
                         free_begin();
                     if (app.rec == 1u && !play.playing) {   /* REC was waiting: the loop starts with this key */
@@ -2526,8 +2935,10 @@ static void app_input(void)
         }
     }
 
+    if (app.fx_to && (in.enc[EN_PRESET] || in.enc[EN_ALGO] || in.enc[EN_K1] || in.enc[EN_K1 + 1] || in.enc[EN_K1 + 2]))
+        fx_pick();
     if (in.enc[EN_PRESET]) {              /* PRESETS: the next instrument, in the version it was last in; after them your sounds */
-        app_load(preset_step(in.enc[EN_PRESET] > 0));
+        app_pick(preset_step(in.enc[EN_PRESET] > 0));
         voice_out();
         app.ver_t0 = hal_ms() | 1u;
         if (!app.still) {                 /* the new sound arrives: its operators open out from the middle, swinging in */
@@ -2540,7 +2951,7 @@ static void app_input(void)
         do
             ver = (ver + (in.enc[EN_ALGO] > 0 ? 1u : INSTR_VER - 1u)) % INSTR_VER;
         while (!store.sound[fam * INSTR_VER + ver].used);
-        app_load(fam * INSTR_VER + ver);
+        app_pick(fam * INSTR_VER + ver);
         voice_out();
         app.ver_t0 = hal_ms() | 1u;
         if (!app.still)
@@ -2554,13 +2965,27 @@ static void app_input(void)
     }
     for (k = 0; k < 4u; k++)
         if (in.enc[EN_K1 + k]) {
-            uint32_t id = PAGES[app.page].value[k];
+            uint32_t id = page_value(k);
             if (id == V_NONE)
                 continue;
             if (id == V_SPAT) {           /* the step cursor goes round: past the track's last step it is on the first */
                 int32_t len = play.pat[play.pattern].len ? play.pat[play.pattern].len : 1;
                 int32_t at = ((int32_t)app.cursor + in.enc[EN_K1 + k]) % len;
                 val_set(id, (at < 0 ? at + len : at) + 1);
+            } else if (id == V_FXFOR && !(play.mode & PM_SEQ)) {   /* (no looper: SOUND or ALL, a click apart) */
+                val_set(id, in.enc[EN_K1 + k] > 0 ? (int32_t)SEQ_TRACKS : play.pattern);
+            } else if (id >= V_FX1 && id <= V_FX3 ? !(id == V_FX1 && FX_INFO[app.fx_sel].types) :
+                       app.page <= PG_LFO && VALUES[id].hi - VALUES[id].lo >= 99) {
+                /* turned fast: two, three or four steps a click, 8 at a time at most (more would be a jump: src/fx.c) */
+                int32_t n = in.enc[EN_K1 + k], far = n < 0 ? -n : n, ms = (int32_t)(hal_ms() - app.k_at[k]) / far, was = val_get(id);
+                app.k_at[k] = hal_ms();
+                if (far < 8) {
+                    far *= ms < 25 ? 4 : ms < 45 ? 3 : ms < 80 ? 2 : 1;
+                    n = n < 0 ? -(far > 8 ? 8 : far) : far > 8 ? 8 : far;
+                    if (VALUES[id].sign && ((was < 0 && was + n > 0) || (was > 0 && was + n < 0)))
+                        n = -was;             /* (the middle, as the sound came: it does not run past it) */
+                }
+                val_set(id, was + n);
             } else
                 val_set(id, val_get(id) + in.enc[EN_K1 + k]);
             app.hot = (uint8_t)k;
@@ -2575,8 +3000,7 @@ static void app_input(void)
 /* KNOB k + 1 is being turned (or was a moment ago) */
 static int hot(uint32_t k) { return app.hot == k && (int32_t)(app.hot_until - hal_ms()) > 0; }
 
-/* value column c: its label, its value, a gauge (a signed value: from the middle). While its knob is turned
- * the label is white and the gauge thick */
+/* value column c: a gauge (a signed value: from the middle) and its label; while its knob is turned the value instead */
 static void draw_value(uint32_t c, uint32_t id)
 {
     const value_t *d = &VALUES[id];
@@ -2586,30 +3010,19 @@ static void draw_value(uint32_t c, uint32_t id)
     const char *label = id >= V_FX1 && id <= V_FX3 ? FX_INFO[app.fx_sel].label[id - V_FX1] : d->label;
     int32_t hi = id == V_FX1 && FX_INFO[app.fx_sel].types ? 2 : id == V_FX2 && app.fx_sel == FX_FILTER ? 99 :
                  id == V_SPAT ? play.pat[play.pattern].len : d->hi;   /* (the step: of the track's length, full on its last) */
-    uint16_t col = app.page == PG_FX && !fx.on[app.fx_sel] ? C_DARK : KNOB_COL[c];   /* an effect that is off: dimmed */
+    uint16_t col = id >= V_FX1 && id <= V_FX3 && !fx_lit() ? C_GREY : KNOB_COL[c];   /* an effect that is off: dimmed */
     at = hi > d->lo ? clampi((v - d->lo) * gw / (hi - d->lo), 0, gw) : gw;
     val_text(id, b);
-    int32_t th = hot(c) ? 5 : 3;
-    if (PLAYED()) {                       /* a thin strip, the picture has the rest: the number in place of the name while turned */
-        int said = (app.hot == c && (int32_t)(app.hot_until + 500u - hal_ms()) > 0) || (id == V_SLEN && seq_free());   /* (FREE: always) */
+    {                                     /* a thin strip, the picture has the rest: the number in place of the name while turned */
+        int said = (app.hot == c && (int32_t)(app.hot_until + 500u - hal_ms()) > 0) || (id == V_SLEN && seq_free()) || id == V_FXFOR ||
+                   ((app.page == PG_EDIT || app.page == PG_ENV || app.page == PG_GLO) && (int32_t)(app.vals_until - hal_ms()) > 0);   /* (FREE, and whom an effect is for: always) */
         g_rect(x, 5, gw, 1, C_DARK);
         if (d->sign)
             g_rect(x + (at < mid ? at : mid), 4, (at < mid ? mid - at : at - mid) + 1, 3, col);
         else
             g_rect(x, 4, at + 1, 3, col);
-        g_text(x, 12, said && g_text_w(&font_m, b) <= 50 ? &font_m : &font_s, said ? b : label, said ? col : C_GREY);
-        return;
+        g_text(x, 12, said && id != V_FXFOR && g_text_w(&font_m, b) <= 50 ? &font_m : &font_s, said ? b : label, said ? col : C_GREY);
     }
-    g_text(x, Y_LABEL, &font_s, label, hot(c) ? C_WHITE : C_GREY);
-    if (g_text_w(&font_m, b) > 46)        /* a long name: smaller, so it stays in its column */
-        g_text(x, Y_VALUE + 4, &font_s, b, col);
-    else
-        g_text(x, Y_VALUE, &font_m, b, col);
-    g_rect(x, Y_GAUGE, gw, 1, C_DARK);
-    if (d->sign)
-        g_rect(x + (at < mid ? at : mid), Y_GAUGE - th / 2, (at < mid ? mid - at : at - mid) + 1, th, col);
-    else
-        g_rect(x, Y_GAUGE - th / 2, at + 1, th, col);
 }
 
 /* top left of the picture: the operator SELECT picked; top right: its frequency against the note */
@@ -2617,12 +3030,12 @@ static void draw_op_title(void)
 {
     char b[14];
     g_int(b, app.op + 1);
-    g_text(g_text(8, 62, &font_s, "OP ", C_GREY), 62, &font_s, b, C_WHITE);
+    g_text(g_text(8, 32, &font_s, "OP ", C_GREY), 32, &font_s, b, C_WHITE);
     if (app.page == PG_EDIT)              /* (its frequency is in the values above and in its shape) */
         return;
     b[0] = 'x';
     val_text(V_RATIO, b + 1);
-    g_text_r(232, 62, &font_s, b + (op_bytes(app.base, app.op)[FP_MODE] != 0), C_GREY);
+    g_text_r(232, 32, &font_s, b + (op_bytes(app.base, app.op)[FP_MODE] != 0), C_GREY);
 }
 
 /* the picture of the sound: the output wrapped round a circle in the middle (silence: a plain
@@ -2763,13 +3176,13 @@ static int32_t glide_to(int32_t v, int32_t to, uint32_t dt)   /* a sixth of the 
 }
 static void orbits(uint8_t *p, uint32_t alg, int jump)
 {
-    uint32_t key[6], dist[6], n = 0, i, j, r, dt = hal_ms() - orb.t, home = app.page == PG_HOME;
-    int32_t b0 = home ? 50 : 44, b1 = home ? 76 : 66, a0 = home ? 58 : 56, a1 = home ? 96 : 104;   /* the innermost and the outermost */
+    uint32_t key[6], dist[6], n = 0, i, j, r, dt = hal_ms() - orb.t;
+    int32_t b0 = 50, b1 = 76, a0 = 58, a1 = 96;   /* the innermost and the outermost */
     int32_t tilt = 0x0C000000 - (int32_t)(alg * 5u % 9u * 0x03000000u);   /* (neighbours in the list lie well apart) */
     orb.t = hal_ms();
-    dt = app.still || dt > 500u || orb.home != home ? GLIDE : dt > 64u ? 64u : dt;   /* (not drawn lately: at once) */
-    orb.home = (uint8_t)home;
-    orb.cy = home ? 121 : PIC_CY;
+    dt = app.still || dt > 500u ? GLIDE : dt > 64u ? 64u : dt;   /* (not drawn lately: at once) */
+    orb.home = 1;
+    orb.cy = SEQ_CY;
     if (jump)
         dt = GLIDE;                       /* (a new sound's orbits open out from the middle) */
     for (i = 0; i < 6u; i++) {
@@ -3078,21 +3491,72 @@ static int32_t draw_state(int32_t xr, const char *w, uint16_t c, int hollow)
     return xr - 12;
 }
 
-/* ARP's picture: the notes of one pass, left to right in the order they are played, as high as their pitch, in the
- * instrument's colour; the octaves added in its other one. A note is a small ring; while it sounds it is full, and a
- * ring goes out as it is struck, as in the looper. The line to the next note is bright for as much of the way as GATE
- * lets the note last, and swings between the two as the instrument's orbits do on HOME. No note yet: HOME's ring, and a hint */
+/* ARP's picture: its notes on a spiral round the sun, from the lowest at the top clockwise and outwards, once round an octave:
+ * so the same note an octave up stands right outside it, and a chord has its own shape. The instrument's colour, the octaves
+ * added (OCT) in its other one, further out. From each note a tail along the spiral the way it goes on (MODE; RAND: both ways),
+ * as long as GATE lets the note last; a note played twice in a row has a second ring.
+ * RATE: the white dots round the sun, as many as notes to a beat; the one that is due is lit. A note is a small ring; while it
+ * sounds it is full, its tail is bright, and a ring goes out as it is struck, as in the looper. No note yet: a hint */
+#define ARP_IN 40                         /* how far out the lowest note is, ... */
+#define ARP_OUT 76                        /* ... and the highest there can be */
+static uint32_t arp_place(uint32_t n, uint32_t total)   /* the n-th note of a pass: which of them, from the lowest (arp_note, src/play.c) */
+{
+    switch (play.arp_mode) {
+    case AM_DOWN: return total - 1u - n;
+    case AM_INCL: return n < total ? n : 2u * total - 1u - n;
+    case AM_EXCL: return n < total ? n : 2u * total - 2u - n;
+    case AM_REPEAT: return n / 2u;
+    default: return n;
+    }
+}
+static void arp_beat(uint32_t step)       /* RATE's dots; step: how many notes were played (0: none) */
+{
+    static const uint8_t BEAT[6] = {1, 2, 3, 4, 6, 8};
+    uint32_t n = BEAT[play.arp_rate % 6u], i;
+    int32_t x, y;
+    for (i = 0; i < n; i++) {
+        int now = step && (step - 1u) % n == i;
+        g_polar(PIC_CX, SEQ_CY, 30, i * 65536u / n << 16, &x, &y);
+        g_disc(x, y, now || hot(2) ? 2 : 1, now || hot(2) ? C_WHITE : C_GREY);
+    }
+}
+static uint32_t arp_loops(void) { return (play.mode & PM_SEQ) && play.playing && !play.open; }
+static void arp_loop(void)                /* the loop plays under it: where that is, a green dot going round outside, as on SEQ; recording: red */
+{
+    int32_t x, y;
+    if (!arp_loops())
+        return;
+    g_circle(PIC_CX, SEQ_CY, 86, C_ORBIT);
+    g_polar(PIC_CX, SEQ_CY, 86, (uint32_t)((uint64_t)play.lpos * 65536u / (4u * play.bars * SEQ_BEAT)) << 16, &x, &y);
+    g_disc(x, y, 3, app.rec == 1u ? C_RED : C_GREEN);
+}
+/* v 256ths of a semitone above the lowest note: its place, in sixteenths of a pixel; per: a semitone's way outwards, in them too */
+static void arp_at(int32_t v, int32_t per, int32_t *x, int32_t *y)
+{
+    g_polar(PIC_CX * 16, SEQ_CY * 16, ARP_IN * 16 + v * per / 256, (uint32_t)v * (0xFFFFFFFFu / 3072u + 1u), x, y);
+}
+static void arp_line(int32_t from, int32_t to, int32_t per, uint16_t c)   /* along the spiral */
+{
+    int32_t n = (to > from ? to - from : from - to) / 96 + 1, i, x0, y0, x, y;
+    arp_at(from, per, &x0, &y0);
+    for (i = 1; i <= n; i++) {
+        arp_at(from + (to - from) * i / n, per, &x, &y);
+        g_line16(x0, y0, x, y, c);
+        x0 = x;
+        y0 = y;
+    }
+}
 static void draw_arp(void)
 {
     static uint8_t was[ARP_KEYS], was_n;   /* the last notes there were: shown faint while there are none */
     static uint32_t step, at;             /* the note played last, and when */
     uint8_t k[ARP_KEYS];
-    uint32_t nk = play.nkeys, i, j, total, lo, hi, age, segs;
-    int32_t px = 0, py = 0, xr = 232;
+    uint32_t nk = play.nkeys, i, j, total, round, here, lo, hi, top, age;
+    int32_t xr = 232, per, size, x, y;
     const look_t *l;
     uint16_t c, c2;
     char b[14];
-    int ghost = 0;
+    int ghost = 0, loops = (int)arp_loops();
     look_tick(app.kit ? drum[KICK] + FP_NAME : app.base + FP_NAME, hal_ms(), app.still);
     l = look.now;
     c = l->hear;
@@ -3119,9 +3583,11 @@ static void draw_arp(void)
         was_n = (uint8_t)nk;
     } else {
         const char *hint = play.hold == 2u ? "NO NOTES" : play.hold ? "PRESS KEYS" : "HOLD KEYS";
-        g_text(PIC_CX - g_text_w(&font_s, hint) / 2, 200, &font_s, hint, C_GREY);
+        g_text(PIC_CX - g_text_w(&font_s, hint) / 2, 208, &font_s, hint, C_GREY);
+        draw_sun(SEQ_CY, c, 0, 1);
         if (!was_n) {
-            draw_sun(SEQ_CY, c, 0, 1);
+            arp_beat(0);
+            arp_loop();
             return;
         }
         nk = was_n;
@@ -3141,69 +3607,76 @@ static void draw_arp(void)
         lo = k[i] < lo ? k[i] : lo;
         hi = k[i] > hi ? k[i] : hi;
     }
+    top = hi;
     hi += 12u * (play.arp_oct - 1u);
-#define ARP_X(i) (total > 1u ? 24 * 16 + (int32_t)(i) * 192 * 16 / (int32_t)(total - 1u) : PIC_CX * 16)
-#define ARP_Y(i) (hi > lo ? 182 * 16 - (int32_t)((uint32_t)k[(i) % nk] + 12u * ((i) / nk) - lo) * 122 * 16 / (int32_t)(hi - lo) : SEQ_CY * 16)
-    segs = total > 32u ? 2u : total > 12u ? 6u : 16u;
-    for (i = 1; i < total; i++) {
-        int32_t x0 = ARP_X(i - 1u), y0 = ARP_Y(i - 1u), x1 = ARP_X(i), y1 = ARP_Y(i);
-        px = x0;
-        py = y0;
-        for (j = 1; j <= segs; j++) {     /* (it stands still at the notes, as a string at its ends) */
-            uint32_t u = j * 32768u / segs;
-            int32_t x = x0 + (x1 - x0) * (int32_t)j / (int32_t)segs, y = y0 + (y1 - y0) * (int32_t)j / (int32_t)segs;
-            if (!ghost)
-                y += clampi(look_swing(u * 32768u, look.most), -64, 64) * (g_sin(u << 16) / 128) / 256;
-            g_line16(px, py, x, y, ghost ? C_ORBIT : j * 100u > play.arp_gate * segs ? look_dim(c, 3) : hot(3) ? KNOB_COL[3] : look_dim(c, 8 + look.most / 42));
-            px = x;
-            py = y;
-        }
+    round = play.arp_mode == AM_INCL || play.arp_mode == AM_REPEAT ? 2u * total : play.arp_mode == AM_EXCL && total > 1u ? 2u * total - 2u : total;
+    here = play.arp_mode == AM_RANDOM ? play.arp_now % total : step ? arp_place((step - 1u) % round, total) : total;   /* the note played last */
+    per = hi > lo ? (ARP_OUT - ARP_IN) * 16 / (int32_t)(hi - lo) : 0;   /* (two pixels a semitone at most: so OCT is seen to grow outwards) */
+    per = per > 32 ? 32 : per;
+    size = per >= 20 || hi - lo <= 12u ? 5 : per >= 15 ? 4 : 3;
+#define ARP_V(at) ((int32_t)((uint32_t)k[(at) % nk] + 12u * ((at) / nk) - lo) * 256)
+    if (hi > top)
+        arp_line((int32_t)(top - lo) * 256, (int32_t)(hi - lo) * 256, per, ghost ? C_ORBIT : hot(1) ? KNOB_COL[1] : look_dim(c2, 6));
+    arp_line(0, (int32_t)(top - lo) * 256, per, ghost ? C_ORBIT : look_dim(c, 6));
+    for (i = 0; i < round; i++) {         /* the tails */
+        uint32_t n = arp_place(i, total), lit = !ghost && n == here && play.nsound[ARP_T] && (play.arp_mode == AM_RANDOM || i == (step - 1u) % round);
+        int32_t v = ARP_V(n), way = 0, t;
+        uint16_t own = ghost ? C_GREY : hot(3) ? KNOB_COL[3] : hot(0) ? KNOB_COL[0] : look_dim(n < nk ? c : c2, lit ? 15 : 10);
+        if (play.arp_mode == AM_RANDOM)
+            way = 384;
+        for (j = i + 1u; j < round && !way; j++)   /* to the next of another pitch */
+            way = ARP_V(arp_place(j, total)) - v;
+        for (j = i; j && !way; j--)       /* (the last: on the way it came) */
+            way = v - ARP_V(arp_place(j - 1u, total));
+        if (!way)                         /* (the only one) */
+            way = 768;
+        way = clampi(way, -768, 768);       /* (three semitones: not over the notes between) */
+        t = way * play.arp_gate / 100;
+        if (play.arp_mode == AM_RANDOM)
+            arp_line(v, v - t, per, own);
+        arp_line(v, v + t, per, own);
     }
-    for (i = 0; i < total; i++) {
-        int32_t x = (ARP_X(i) + 8) >> 4, y = (ARP_Y(i) + 8) >> 4;
-        uint16_t own = i < nk ? c : c2;
-        int now = !ghost && i == play.now && play.nsound[0];
-        if (!ghost && i == play.now && age < 600u)
-            g_circle(x, y, 5 + (int32_t)age / 40, look_dim(own, 13 - (int32_t)age / 48));
-        g_disc(x, y, now ? 7 : 4, C_BLACK);
+    for (j = 0; j <= total; j++) {        /* the notes; the one played last over the others: with OCT two can stand on one place */
+        i = j < total ? j : here;
+        if (i >= total || (i == here && j < total))
+            continue;
+        uint16_t own = ghost ? C_DARK : i < nk ? c : hot(1) ? KNOB_COL[1] : c2;
+        int now = !ghost && i == here && play.nsound[ARP_T], twice = play.arp_mode == AM_REPEAT || (play.arp_mode == AM_INCL && (!i || i == total - 1u));
+        arp_at(ARP_V(i), per, &x, &y);
+        x = (x + 8) >> 4;
+        y = (y + 8) >> 4;
+        if (!ghost && i == here && age < 600u)
+            g_circle(x, y, size + 2 + (int32_t)age / 50, look_dim(own, 13 - (int32_t)age / 48));
+        g_disc(x, y, size + (now ? 2 : 1), C_BLACK);
         if (now)
-            g_disc(x, y, 5, own);
+            g_disc(x, y, size + 1, own);
         else
-            g_circle(x, y, 3, ghost ? C_DARK : own);
+            g_circle(x, y, size, own);
+        if (twice && !now)
+            g_circle(x, y, size - 2, own);
     }
-#undef ARP_X
-#undef ARP_Y
+#undef ARP_V
+    if (!ghost)
+        draw_sun(SEQ_CY, c, 0, 1);
+    arp_beat(ghost ? 0u : loops ? play.arp_at : step);   /* (over the loop: its beat) */
+    arp_loop();
 }
 
-/* SEQ's picture: the tracks round each other, each in its instrument's colour (HOME's), the picked one bright. A note
- * is a small ring; while it sounds it is full, sends a ring out as it is struck, and its track's line lights up and
- * swings as that instrument's orbits do on HOME. Where the loop is: green. One bar: HOME's ring in the middle */
-/* The loop's shape: a bar is a loop of the line. One bar: a circle. More: as many loops, all meeting in the
- * middle: two an eight on its side, three a propeller, four a clover. The line goes round the outside of the
- * whole shape clockwise: round one loop, and at the middle on into the next one round. Where track t (0 outermost) is at u (0..65535: how far through the loop), for
- * a loop of `bars` bars. */
-static void seq_place(uint32_t bars, uint32_t t, uint32_t u, int32_t out, int32_t *x, int32_t *y)   /* in 1/16 px; out: so far outside the line */
-{
-    /* by the number of bars: how far a loop reaches, half the angle it spans, where the first one points, how
-     * far the middle sits below the picture's (a turn: 2^32, 0: up, clockwise) */
-    static const uint8_t REACH[5] = {0, 0, 106, 94, 96};
-    static const uint32_t HALF[5] = {0, 0, 0x2C000000u, 0x25000000u, 0x1C71C71Cu};
-    static const uint32_t FIRST[5] = {0, 0, 0xC0000000u, 0x00000000u, 0xE0000000u};
-    static const int8_t DOWN[5] = {0, 0, 0, 14, 0};
-    static const uint8_t RING[SEQ_TRACKS] = {84, 68, 52, 36};
-    uint32_t b, f;
-    int32_t reach, r, side;
-    if (bars < 2u || bars > 4u) {
-        g_polar(PIC_CX * 16, SEQ_CY * 16, RING[t % SEQ_TRACKS] * 16 + out, u << 16, x, y);
-        return;
-    }
-    b = (u * bars) >> 16;                 /* which loop, and how far round it (0..65535) */
-    f = (u * bars) & 0xFFFFu;
-    reach = REACH[bars] * (100 - 17 * (int32_t)(t % SEQ_TRACKS)) / 100;   /* the tracks inside each other */
-    r = g_sin(f << 15) * (reach * 16 + out) / 32768;   /* out from the middle and back: a half sine */
-    side = (int32_t)f - 32768;            /* round the loop clockwise, from its one edge at the middle to the other */
-    g_polar(PIC_CX * 16, (SEQ_CY + DOWN[bars]) * 16, r, FIRST[bars] + b * (0xFFFFFFFFu / bars + 1u) + (uint32_t)((int32_t)(HALF[bars] >> 15) * side), x, y);
-}
+/* SEQ's picture: the loop is once round the sun, however many bars it has; marks outside are where they begin. The picked track has
+ * the wide place outside and its line goes with its melody: the higher a note, the further out. The others are small rings
+ * inside; they change places gliding. Each in its instrument's colour (HOME's). A note is a small ring; while it sounds it is
+ * full, sends a ring out as it is struck, and its track's line lights up and swings as that instrument's orbits do on HOME.
+ * Where the loop is: one green hand over all of them (recording: red) */
+#define SEQ_BIG 72                        /* the picked track's middle, ... */
+#define SEQ_AMP 13                        /* ... and how far its highest and lowest note are from it */
+#define SEQ_EDGE 91                       /* the hand's end and the bars' marks */
+#define LINE_N 256u
+static struct {
+    int32_t r[SEQ_TRACKS], amp[SEQ_TRACKS], r0[SEQ_TRACKS], amp0[SEQ_TRACKS];   /* how far out each track is, how much of its melody is seen (1/16 px); where they came from */
+    int16_t line[SEQ_TRACKS][LINE_N];     /* the melody round the loop, -256 .. 256 */
+    uint32_t t0, seen;
+    uint8_t pick;
+} orbit;
 /* each track as it is seen: its colour, how loud it is (0..256), when and at which step it last struck a note */
 static struct { const look_t *look; uint32_t step, at, was; int32_t loud; } rail[SEQ_TRACKS];
 static uint32_t track_part(uint32_t t) { return t != play.pattern % SEQ_TRACKS && ((play.own >> t) & 1u) ? 1u + t : 0u; }   /* (as play_block) */
@@ -3240,24 +3713,118 @@ static void rail_tick(void)
         rail[t].was = now;
     }
 }
-/* ... and where it is drawn: on the way from the shape the loop had to the one it has, for a third of a second */
+static int32_t seq_top(const seq_step_t *st)   /* a chord: its highest note */
+{
+    int32_t v = 0;
+    uint32_t i;
+    for (i = 0; i < step_n(st) && i < 4u; i++)
+        v = st->note[i] > v ? st->note[i] : v;
+    return v;
+}
+/* track t's melody, as far as it is seen: held at each note, then gently over to the next. It moves there, so a note more or less does not make it jump */
+static void seq_melody(uint32_t t, int snap)
+{
+    uint32_t len = play.pat[t].len ? play.pat[t].len : 1u, i, n = 0, a, b, first = 0;
+    int32_t lo = 127, hi = 0, span, mid;
+    for (i = 0; i < len; i++) {
+        const seq_step_t *st = seq_step(t, i);
+        if (step_n(st)) {
+            int32_t v = seq_top(st);
+            lo = v < lo ? v : lo;
+            hi = v > hi ? v : hi;
+            if (!n++)
+                first = i;
+        }
+    }
+    span = hi - lo < 7 ? 7 : hi - lo;     /* (a fifth at least: two notes near each other stay near) */
+    mid = lo + hi;
+    a = first;
+    do {                                  /* from each note to the next, the last to the first */
+        int32_t va = 0, vb = 0;
+        uint32_t from, to, hold;
+        for (b = a + 1u; n && b < a + len && !step_n(seq_step(t, b % len)); b++)
+            ;
+        if (n) {
+            va = (2 * seq_top(seq_step(t, a % len)) - mid) * 256 / span;
+            vb = (2 * seq_top(seq_step(t, b % len)) - mid) * 256 / span;
+        } else {
+            b = a + len;
+        }
+        from = a * LINE_N / len;
+        to = b * LINE_N / len;
+        hold = LINE_N * 6u / (len * 10u);
+        if (hold > (to - from) * 45u / 100u)
+            hold = (to - from) * 45u / 100u;
+        for (i = from; i < to; i++) {
+            int32_t q = i - from <= hold ? 0 : (int32_t)((i - from - hold) * 256u / (to - from - hold)), at, d;
+            int16_t *l = &orbit.line[t][i % LINE_N];
+            q = q * q * (768 - 2 * q) / 65536;
+            at = va + (vb - va) * q / 256;
+            d = at - *l;
+            *l = (int16_t)(snap || (d < 4 && d > -4) ? at : *l + d / 3);
+        }
+        a = b;
+    } while (n && a < first + len);
+}
+static void seq_tick(void)
+{
+    uint32_t t, pick = play.pattern % SEQ_TRACKS, now = hal_ms(), in = 0;
+    int away = app.still || now - orbit.seen > 500u;   /* (not drawn lately: at once) */
+    int32_t k;
+    orbit.seen = now;
+    if (pick != orbit.pick) {
+        orbit.pick = (uint8_t)pick;
+        orbit.t0 = now;
+        memcpy(orbit.r0, orbit.r, sizeof orbit.r);
+        memcpy(orbit.amp0, orbit.amp, sizeof orbit.amp);
+    }
+    k = away || now - orbit.t0 >= 340u ? 256 : (int32_t)(now - orbit.t0) * 256 / 340;
+    if (k == 256)
+        orbit.t0 = now - 340u;
+    k = k * k * (768 - 2 * k) / 65536;    /* gently off and gently in */
+    for (t = 0; t < SEQ_TRACKS; t++) {
+        int32_t r = t == pick ? SEQ_BIG * 16 : (28 + 10 * (int32_t)in) * 16, amp = t == pick ? SEQ_AMP * 16 : 0, before = orbit.amp[t];
+        in += t != pick;
+        orbit.r[t] = k == 256 ? r : orbit.r0[t] + (r - orbit.r0[t]) * k / 256;
+        orbit.amp[t] = k == 256 ? amp : orbit.amp0[t] + (amp - orbit.amp0[t]) * k / 256;
+        if (orbit.amp[t])
+            seq_melody(t, away || !before);
+    }
+}
+/* where track t is at u (0..65535: how far through the loop), in 1/16 px */
 static void seq_at(uint32_t t, uint32_t u, int32_t *x, int32_t *y)
 {
-    int32_t since = app.seq_t0 ? (int32_t)(hal_ms() - app.seq_t0) : 1000, k, x0, y0, out = 0;
     const look_t *l = rail[t].look;
-    if (l && l->wave && rail[t].loud > 8)   /* the line swings as its instrument's orbits (look_swing), at most three pixels */
-        out = g_sin((u << 16) * (l->wave > 6u ? 6u : l->wave) * play.bars) / 256 * (g_sin(hal_ms() * l->fast * 1073742u) / 256) / 128 *
-              (l->far > 24u ? 24 : l->far) * rail[t].loud / 16384;
-    seq_place(play.bars, t, u, out, x, y);
-    if (since >= 340 || app.still) {
-        app.seq_t0 = 0;
-        return;
+    int32_t r = orbit.r[t];
+    if (orbit.amp[t]) {
+        uint32_t i = u * LINE_N >> 16, f = u * LINE_N & 0xFFFFu;
+        int32_t a = orbit.line[t][i % LINE_N], b = orbit.line[t][(i + 1u) % LINE_N];
+        r += (a * 256 + (b - a) * (int32_t)(f >> 8)) / 256 * orbit.amp[t] / 256;
     }
-    k = since * 256 / 340;
-    k = k * k * (768 - 2 * k) / 65536;    /* gently off and gently in */
-    seq_place(app.seq_was, t, u, out, &x0, &y0);
-    *x = x0 + (*x - x0) * k / 256;
-    *y = y0 + (*y - y0) * k / 256;
+    if (l && l->wave && rail[t].loud > 8)   /* the line swings as its instrument's orbits (look_swing), at most three pixels */
+        r += g_sin((u << 16) * (l->wave > 6u ? 6u : l->wave)) / 256 * (g_sin(hal_ms() * l->fast * 1073742u) / 256) / 128 *
+             (l->far > 24u ? 24 : l->far) * rail[t].loud / 16384;
+    g_polar(PIC_CX * 16, SEQ_CY * 16, r, u << 16, x, y);
+}
+/* the bars' marks (one bar: its beats, fainter; LENGTH, orange), and the hand */
+static void seq_marks(void)
+{
+    uint32_t n = play.bars > 1u ? play.bars : 4u, i;
+    int32_t x, y, x1, y1;
+    for (i = 0; i < n && !seq_free(); i++) {
+        uint32_t ph = i * (0xFFFFFFFFu / n + 1u);
+        g_polar(PIC_CX * 16, SEQ_CY * 16, (SEQ_EDGE - 2) * 16, ph, &x, &y);
+        g_polar(PIC_CX * 16, SEQ_CY * 16, (SEQ_EDGE + 2) * 16, ph, &x1, &y1);
+        g_line16(x, y, x1, y1, hot(3) && (play.bars > 1u || !i) ? KNOB_COL[3] : play.bars > 1u || !i ? C_GREY : C_DARK);
+    }
+    if (play.playing && !play.open) {
+        uint32_t ph = (uint32_t)((uint64_t)play.lpos * 65536u / (4u * play.bars * SEQ_BEAT)) << 16;
+        uint16_t c = app.rec == 1u ? C_RED : C_GREEN;
+        g_polar(PIC_CX * 16, SEQ_CY * 16, 27 * 16, ph, &x, &y);
+        g_polar(PIC_CX * 16, SEQ_CY * 16, SEQ_EDGE * 16, ph, &x1, &y1);
+        g_line16(x, y, x1, y1, look_dim(c, 6));
+        g_disc((x1 + 8) >> 4, (y1 + 8) >> 4, 3, c);
+    }
 }
 #define PX(v) (((v) + 8) >> 4)
 /* the picked track's line and the others', at rest and as they sound */
@@ -3277,9 +3844,9 @@ static void draw_free(void)
 #define FREE_U(a) ((a) * 60000u / span)   /* (65536: all the way round; at least two seconds) */
     for (t = 0; t < SEQ_TRACKS; t++) {
         uint16_t c = rail_col(t);
-        seq_place(1, t, 0, 0, &px, &py);
+        seq_at(t, 0, &px, &py);
         for (i = 1; i <= 60u; i++) {
-            seq_place(1, t, i * 1000u, 0, &x, &y);
+            seq_at(t, i * 1000u, &x, &y);
             g_line16(px, py, x, y, c);
             px = x;
             py = y;
@@ -3287,17 +3854,17 @@ static void draw_free(void)
     }
     for (i = 0; i < take1.n && play.open; i++) {
         uint32_t a = take1.ev[i].at / 64u, b = take1.ev[i].held ? a + take1.ev[i].held / 64u : now, k, n;
-        seq_place(1, pick, FREE_U(a), 0, &px, &py);
+        seq_at(pick, FREE_U(a), &px, &py);
         g_disc(PX(px), PX(py), 3, rail_dim(pick, 15));
         n = b > a ? (FREE_U(b) - FREE_U(a)) / 1000u + 1u : 0u;
         for (k = 1; k <= n; k++) {
-            seq_place(1, pick, FREE_U(a) + (FREE_U(b) - FREE_U(a)) * k / n, 0, &x, &y);
+            seq_at(pick, FREE_U(a) + (FREE_U(b) - FREE_U(a)) * k / n, &x, &y);
             g_line16(px, py, x, y, rail_dim(pick, 15));
             px = x;
             py = y;
         }
     }
-    seq_place(1, pick, FREE_U(now), 0, &x, &y);
+    seq_at(pick, FREE_U(now), &x, &y);
     g_disc(PX(x), PX(y), 5, C_BLACK);
     g_disc(PX(x), PX(y), 4, play.open ? KNOB_COL[1] : rail_dim(pick, 15));
 #undef FREE_U
@@ -3307,8 +3874,7 @@ static void draw_free(void)
 static void draw_track(uint32_t t)
 {
     uint32_t len = play.pat[t].len ? play.pat[t].len : 1u, picked = t == play.pattern % SEQ_TRACKS, muted = track_dark(t), i;
-    uint32_t now = play.playing && play.tstep[t] ? (play.tstep[t] - 1u) % len : 255u;
-    uint32_t seg = (play.bars > 2u ? 32u : 48u) * play.bars, small = len > 32u * play.bars;   /* (many steps to a bar: drawn smaller) */
+    uint32_t seg = orbit.amp[t] ? 128u : 64u, small = len > 64u, every = len > 32u ? len / (4u * play.bars) : 1u;   /* (many steps: drawn smaller, of the empty ones the beats) */
     uint32_t age = rail[t].at ? hal_ms() - rail[t].at : 9999u;
     uint16_t c = rail_col(t);
     int32_t x, y, px, py, sx, sy;
@@ -3322,15 +3888,15 @@ static void draw_track(uint32_t t)
         } else {
             seq_at(t, i * 65536u / seg, &x, &y);
         }
-        if (!muted || (i & 3u) < 2u)
+        if (!muted || (i & (seg / 16u - 1u)) < seg / 32u)
             g_line16(px, py, x, y, c);
         px = x;
         py = y;
     }
     for (i = 0; i < len; i++) {
         const seq_step_t *st = seq_step(t, i);
-        uint32_t u = i * 65536u / len, lit = rail[t].step == i + 1u && !muted, cursor = picked && i == app.cursor;
-        if (!picked && !step_n(st) && i != now)
+        uint32_t u = i * 65536u / len, lit = rail[t].step == i + 1u && !muted, cursor = picked && i == app.cursor && (!play.playing || hot(0));   /* (STEP's place: to be changed, so not while it plays) */
+        if (!picked && !step_n(st))
             continue;
         seq_at(t, u, &px, &py);
         x = PX(px);
@@ -3346,7 +3912,7 @@ static void draw_track(uint32_t t)
         } else if (step_n(st)) {          /* a note, and how long it lasts on the way to the next step (GATE, white) */
             /* ... of as many steps as it lasts; the track's next note ends it at the latest */
             uint32_t k, l = step_len(st), room, reach, segs;
-            int32_t hx, hy, r = (small ? 2 : 3) + (step_n(st) > 1u);
+            int32_t hx, hy, r = (len > 32u ? 2 : 3) + (step_n(st) > 1u);
             c = muted ? C_DARK : hot(2) ? KNOB_COL[2] : rail_dim(t, lit ? 15 : 11);
             for (room = 1; room < l; room++) {
                 const seq_step_t *nx = seq_step(t, (i + room) % len);
@@ -3356,9 +3922,7 @@ static void draw_track(uint32_t t)
             reach = 65536u / len * l * play.seq_gate / 100u;
             if (reach > 65536u / len * room)
                 reach = 65536u / len * room;
-            segs = 3u * (room < l ? room : l);
-            if (segs > 96u)
-                segs = 96u;
+            segs = reach / 512u + 2u;     /* (as fine as the line it lies on) */
             for (k = 1; k <= segs; k++) {
                 seq_at(t, (u + reach * k / segs) & 0xFFFFu, &hx, &hy);
                 g_line16(px, py, hx, hy, c);
@@ -3371,15 +3935,11 @@ static void draw_track(uint32_t t)
                 g_disc(x, y, r + 1, C_BLACK);
                 g_circle(x, y, r, rail_dim(t, muted ? 5 : 15));
             }
-        } else if (!small || !(i & 3u)) {
+        } else if (!every || !(i % every)) {
             g_disc(x, y, 1, rail_dim(t, 7));
         }
         if (cursor)
             g_circle(x, y, 7, app.rec ? C_RED : C_WHITE);
-        if (i == now && !muted) {
-            g_disc(x, y, picked ? 5 : 3, C_BLACK);
-            g_disc(x, y, picked ? 4 : 2, KNOB_COL[1]);
-        }
     }
 }
 #undef PX
@@ -3390,13 +3950,14 @@ static void draw_seq(void)
     char b[4];
     look_tick(app.kit ? drum[KICK] + FP_NAME : app.base + FP_NAME, hal_ms(), app.still);
     rail_tick();
+    seq_tick();
+    seq_marks();
     if (seq_free())
         draw_free();
     else
         for (t = 0; t < SEQ_TRACKS; t++)
             draw_track(t);
-    if (play.bars == 1u || seq_free())    /* (longer loops cross in the middle) */
-        draw_sun(SEQ_CY, rail_dim(play.pattern % SEQ_TRACKS, 15), 0, 1);
+    draw_sun(SEQ_CY, rail_dim(play.pattern % SEQ_TRACKS, 15), 0, 1);
     g_int(b, play.pattern + 1);           /* which track */
     g_text(g_text(8, 32, &font_s, "TRACK ", C_GREY), 32, &font_s, b, C_WHITE);
     /* top right: recording, a red light that beats (larger on the bar's first beat); STEP: hollow. And a silent track */
@@ -3416,88 +3977,134 @@ static void draw_seq(void)
         g_text_r(xr, 32, &font_s, "MUTE", C_GREY);
 }
 
-/* a curve's piece from the column before x to x (heights in 1/16 px). Where it goes over from flat to steep, about 45
- * degrees, two pieces can miss the pixel they meet in: that one is touched up */
-static void draw_curve(int32_t x, int32_t y0, int32_t y1, uint16_t c)
+/* ENV's picture: the selected operator's envelope from left to right, up: how loud. A segment a knob in the knob's colour:
+ * the attack up to the top (blue), the decay down to the sustain level (green), the sustain while the key is held (white),
+ * the release after it (orange). The slower a stage the wider its segment. HOME's ring stays in the middle; the operator
+ * itself, small and in the instrument's colour, goes along the curve where the newest note's envelope is; silent, it waits
+ * at the start. The other operators' envelopes: thin and dark behind it. It never leaps: held, it goes along the sustain to
+ * where the release begins; a key let go before that: it falls from where it is, off the curve, along a thin line to the
+ * end; and as the next note begins at the start, the last one's planet stays where it was and fades. */
+#define EV_X0 (26 * 16)                   /* (1/16 px) */
+#define EV_W (188 * 16)
+#define EV_BOT (192 * 16)                 /* silence, and how far up full level is */
+#define EV_H (124 * 16)
+typedef struct { int32_t x[6], y[6]; } env_way_t;   /* its corners (1/16 px) */
+static int32_t env_y(uint32_t level) { return EV_BOT - (int32_t)(level % 100u) * EV_H / 99; }
+static void env_way(env_way_t *w, const uint8_t *o)
 {
-    int32_t d = y1 > y0 ? y1 - y0 : y0 - y1;
-    g_line16(x * 16 - 16, y0, x * 16, y1, c);
-    if (d > 11 && d < 21)
-        g_blend(x, (y1 + 8) >> 4, c, 7);
+    int32_t a = 99 - o[FP_R1] % 100, d = 99 - o[FP_R1 + 1] % 100, r = 99 - o[FP_R1 + 3] % 100;
+    w->x[0] = EV_X0;                      /* each of attack, decay, release: a 32nd to a quarter of the way; the sustain: the rest */
+    w->x[1] = w->x[0] + EV_W / 32 + a * (EV_W * 7 / 32) / 99;
+    w->x[3] = w->x[1] + EV_W / 32 + d * (EV_W * 7 / 32) / 99;
+    w->x[2] = (w->x[1] + w->x[3]) / 2;    /* (the decay by way of the level between its two steps: the sound's own bend) */
+    w->x[5] = EV_X0 + EV_W;
+    w->x[4] = w->x[5] - EV_W / 32 - r * (EV_W * 7 / 32) / 99;
+    w->y[0] = EV_BOT;
+    w->y[1] = env_y(o[FP_L1]);
+    w->y[2] = env_y(o[FP_L1 + 1]);
+    w->y[3] = w->y[4] = env_y(o[FP_L1 + 2]);
+    w->y[5] = env_y(o[FP_L1 + 3]);
 }
-
-/* ENV's picture: the selected operator's envelope, a segment a knob in the knob's colour: the attack up to
- * the top (blue), the decay down to the sustain level (green), the sustain while the key is held (white),
- * the release after it (orange). The slower a stage the wider its segment. A dot rides the curve at the
- * place the newest note's envelope is. A key let go before the sustain is reached: the envelope falls from
- * where it was, off the curve; that fall is drawn as a thin line under the dot while it lasts. */
-#define EV_X0 14
-#define EV_X1 226
-#define EV_TOP 84
-#define EV_BOT 196
-static void draw_thick(int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t w, uint16_t c)   /* a soft line w px wide */
+/* from corner k to the next, wide sixteenths of a pixel to either side */
+static void env_line(const env_way_t *w, uint32_t k, int32_t wide, uint16_t c)
 {
-    int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y1 - y0 : y0 - y1, t;
-    for (t = 0; t < w; t++) {
-        int32_t o = (t - w / 2) * 16;
-        if (dy > dx)
-            g_line16(x0 * 16 + o, y0 * 16, x1 * 16 + o, y1 * 16, c);
-        else
-            g_line16(x0 * 16, y0 * 16 + o, x1 * 16, y1 * 16 + o, c);
+    int32_t dx = w->x[k + 1] - w->x[k], dy = w->y[k + 1] - w->y[k], o;
+    int steep = (dy < 0 ? -dy : dy) > dx;
+    for (o = -wide; o <= wide; o += 12)
+        g_line16(w->x[k] + (steep ? o : 0), w->y[k] + (steep ? 0 : o), w->x[k + 1] + (steep ? o : 0), w->y[k + 1] + (steep ? 0 : o), c);
+}
+/* where operator op is on its curve w, as far along the stage's piece as its envelope is; false: silent. q: where it was
+ * last, kept for each operator. fresh: that is not this note's way. 1: nothing is known of it (the page was not drawn just
+ * before, or an older note is the newest again): held or let go long ago. 2: a new note: let go already, it was a short one */
+typedef struct { int32_t x, y, fx, fy; uint32_t since; uint8_t st; } env_dot_t;
+static int env_at(uint32_t op, const env_way_t *w, uint32_t fresh, env_dot_t *q)
+{
+    uint32_t st = syn.op_stage[5u - op], k, ms = hal_ms(), t;
+    int32_t pr = syn.op_prog[5u - op];
+    if (fresh) {
+        k = fresh == 1u ? 4u : 1u;
+        q->x = w->x[k], q->y = w->y[k], q->st = 4;
     }
+    if (st != q->st) {
+        q->since = fresh == 1u ? ms - 1000u : ms;
+        if (st == 3u)                     /* let go: from here */
+            q->fx = q->x, q->fy = q->y;
+    }
+    q->st = (uint8_t)st;
+    t = ms - q->since > 500u ? 500u : ms - q->since;
+    if (st >= 4u)
+        return 0;
+    if (st == 3u) {                       /* (a quarter of a second at least: with nothing left to fall, the envelope is there at once) */
+        pr = pr > (int32_t)t * 255 / 250 ? (int32_t)t * 255 / 250 : pr;
+        q->x = q->fx + (w->x[5] - q->fx) * pr / 255;
+        q->y = q->fy + (w->y[5] - q->fy) * pr / 255;
+        return 1;
+    }
+    k = st == 0u ? 0u : st == 2u ? 3u : pr < 128 ? 1u : 2u;
+    if (st == 1u)
+        pr = pr < 128 ? pr * 2 : (pr - 128) * 2;
+    if (st == 2u)                         /* (half a second for the way) */
+        pr = (int32_t)t * 255 / 500;
+    q->x = w->x[k] + (w->x[k + 1] - w->x[k]) * pr / 255;
+    q->y = w->y[k] + (w->y[k + 1] - w->y[k]) * pr / 255;
+    return 1;
 }
 static void draw_env(void)
 {
-    const uint8_t *o = op_bytes(app.base, app.op);
-    int32_t a = val_get(V_OATK), d = val_get(V_ODEC), r = val_get(V_OREL);
-    int32_t top = EV_BOT - (o[FP_L1] % 100) * (EV_BOT - EV_TOP) / 99;
-    int32_t sus = EV_BOT - val_get(V_OSUS) * (EV_BOT - EV_TOP) / 99;
-    int32_t end = EV_BOT - (o[FP_L1 + 3] % 100) * (EV_BOT - EV_TOP) / 99;
-    int32_t mid = EV_BOT - (o[FP_L1 + 1] % 100) * (EV_BOT - EV_TOP) / 99;   /* the level between the two decay steps */
-    int32_t x[5], y[5], k, t, xm;
-    uint32_t st = syn.op_stage[5u - app.op];
-    x[0] = EV_X0;                         /* each of attack, decay, release: 6 .. 56 px; the sustain: the rest */
-    x[1] = x[0] + 6 + a * 50 / 99;
-    x[2] = x[1] + 6 + d * 50 / 99;
-    x[4] = EV_X1;
-    x[3] = x[4] - 6 - r * 50 / 99;
-    y[0] = EV_BOT;
-    y[1] = top;
-    y[2] = y[3] = sus;
-    y[4] = end;
-    g_rect(EV_X0, EV_BOT + 3, EV_X1 - EV_X0 + 1, 1, C_DARK);
-    xm = (x[1] + x[2]) / 2;
-    for (k = 0; k < 4; k++) {             /* 2 px; the one whose knob is turned: 4 */
-        int32_t w = hot((uint32_t)k) ? 4 : 2;
-        if (k == 1 && mid != sus) {       /* the decay by way of its level between: the sound's own bend */
-            draw_thick(x[1], y[1], xm, mid, w, KNOB_COL[1]);
-            draw_thick(xm, mid, x[2], y[2], w, KNOB_COL[1]);
-        } else
-            draw_thick(x[k], y[k], x[k + 1], y[k + 1], w, KNOB_COL[k]);
+    static const uint8_t KNOB[5] = {0, 1, 1, 2, 3};
+    static env_dot_t dot[6];
+    static struct { int32_t x, y; uint32_t at; } gone;   /* the last note's planet, and since when */
+    static uint32_t drawn, note, op;
+    const uint32_t newest = syn.op_note;  /* (once: the audio may change it) */
+    uint32_t fresh = hal_ms() - drawn > 200u || (int32_t)(newest - note) < 0 ? 1u : newest != note ? 2u : 0u;
+    int on;
+    env_way_t w;
+    uint32_t i, k;
+    int32_t x, y;
+    uint32_t off = (app.op_off >> app.op) & 1u, car = carriers(app.base[FP_ALG] & 31u);
+    uint16_t c;
+    look_tick(app.kit ? drum[KICK] + FP_NAME : app.base + FP_NAME, hal_ms(), app.still);
+    c = off ? C_GREY : (car >> app.op) & 1u ? look.now->hear : look.now->shape;
+    g_rect(18, EV_BOT / 16, 205, 1, C_DARK);
+    drawn = hal_ms();
+    if (drawn - gone.at > 1000u || op != app.op)
+        gone.at = drawn - 1000u;
+    if (fresh == 2u && note && op == app.op && dot[op].st < 4u)
+        gone.x = dot[op].x, gone.y = dot[op].y, gone.at = drawn;
+    note = newest;
+    op = app.op;
+    for (i = 0; i < 6u; i++) {            /* (one that is off or has no level is not heard: not drawn) */
+        env_way(&w, op_bytes(app.base, i));
+        env_at(i, &w, fresh, &dot[i]);
+        if (i != app.op && !((app.op_off >> i) & 1u) && op_bytes(app.base, i)[FP_OL])
+            for (k = 0; k < 5u; k++)
+                env_line(&w, k, 0, look_dim((car >> i) & 1u ? look.now->hear : look.now->shape, 4));
     }
-    for (k = 1; k < 4; k++)               /* a guide down from each corner */
-        for (t = y[k] + 5; t < EV_BOT; t += 4)
-            g_pset(x[k], t, C_DARK);
-    if (st < 4u) {                        /* the dot: on the stage's segment, as far along as the envelope is */
-        int32_t pr = syn.op_prog[5u - app.op];
-        static int32_t last_y = EV_BOT;   /* the dot's height before the key was let go */
-        int32_t lx = x[st] + (x[st + 1] - x[st]) * pr / 255, ly = y[st] + (y[st + 1] - y[st]) * pr / 255;
-        if (st == 1u && mid != sus)       /* (along the bend) */
-            ly = lx < xm ? y[1] + (mid - y[1]) * (lx - x[1]) / (xm - x[1] > 0 ? xm - x[1] : 1)
-                         : mid + (y[2] - mid) * (lx - xm) / (x[2] - xm > 0 ? x[2] - xm : 1);
-        if (st == 3u)                     /* released: the dot falls from the height it had, wherever on the curve that */
-            ly = last_y + (y[4] - last_y) * pr / 255;       /* was (the curve itself stays as it is, as on other synths) */
-        else
-            last_y = ly;
-        g_disc(lx, ly, 5, C_BLACK);
-        g_disc(lx, ly, 3, KNOB_COL[st]);
-    }
+    draw_sun(SEQ_CY, look.now->hear, 0, 1);
+    env_way(&w, op_bytes(app.base, app.op));
+    on = dot[app.op].st < 4u;
+    x = on ? dot[app.op].x : EV_X0;
+    y = on ? dot[app.op].y : EV_BOT;
+    if (dot[app.op].st == 3u && (dot[app.op].fx != w.x[4] || dot[app.op].fy != w.y[4]))
+        g_line16(dot[app.op].fx, dot[app.op].fy, w.x[5], w.y[5], C_DARK);
+    for (k = 0; k < 5u; k++)              /* 2 px; the one whose knob is turned: 4 */
+        env_line(&w, k, hot(KNOB[k]) ? 24 : 6, off ? C_GREY : KNOB_COL[KNOB[k]]);
+    x = (x + 8) >> 4;
+    y = (y + 8) >> 4;
+    i = drawn - gone.at;
+    if (i < 240u && on)
+        g_disc((gone.x + 8) >> 4, (gone.y + 8) >> 4, 4, look_dim(c, 7 - (int32_t)(i / 80u) * 2));
+    g_disc(x, y, 7, C_BLACK);
+    if (on)
+        g_disc(x, y, 5, c);
+    else
+        g_circle(x, y, 5, c);
     draw_op_title();
 }
 
-/* LFO's picture: the wave scrolling past a fixed dot in the middle, at the LFO's own speed (the dot is now:
- * what is left of it has happened). The shape itself thin and green; over it the same wave as tall as the
- * PITCH depth (white) and as tall as the LEVEL depth (orange). The dot blue: RATE. */
+/* LFO's picture: its wave round the sun, turning past the planet at the top (blue: RATE), which it carries out and in: that
+ * is now, what is left of it has happened. RATE: how fast, and how many waves fit round. SHAPE: the thin green line. PITCH
+ * (white) and LEVEL (orange): the same wave, as far out and in as that depth; at 0 there is none. */
 static int32_t lfo_wave(uint32_t shape, uint32_t ph, uint32_t cycle)   /* -256 .. 256 at phase ph (2^32 a cycle) */
 {
     int32_t t = (int32_t)(ph >> 23);      /* 0..511 */
@@ -3510,112 +4117,113 @@ static int32_t lfo_wave(uint32_t shape, uint32_t ph, uint32_t cycle)   /* -256 .
     default: return (int32_t)((cycle * 2654435761u) >> 23) - 256;   /* a level a cycle */
     }
 }
+#define LFO_R (60 * 16)                   /* (1/16 px) */
+#define LFO_FAR (25 * 16)
+#define LFO_PTS 240
 static void draw_lfo(void)
 {
     static uint32_t last_ph, cycles;
     uint32_t shape = app.base[FP_LFW] % 6u, ph = syn.lfo.phase;
-    int32_t dp = app.base[FP_LPMD] % 100, da = app.base[FP_LAMD] % 100, x, k;
-    int32_t prev[3] = {0, 0, 0};
+    int32_t dp = app.base[FP_LPMD] % 100, da = app.base[FP_LAMD] % 100, i, k, o, px[3][2] = {{0}}, py[3][2] = {{0}}, x, y;
+    int32_t waves = 3 + app.base[FP_LFS] % 100 / 16;   /* 3 .. 9 */
+    const uint16_t col[3] = {hot(1) ? C_GREEN : RGB(30, 96, 56), C_WHITE, C_ORANGE};
+    const int32_t deep[3] = {99, dp, da};
+    look_tick(app.kit ? drum[KICK] + FP_NAME : app.base + FP_NAME, hal_ms(), app.still);
     if (ph < last_ph)
         cycles++;                         /* (S&H: a new level each time round) */
     last_ph = ph;
-    g_rect(14, PIC_CY, 213, 1, C_DARK);
-    for (x = 14; x <= 226; x++) {         /* 80 px a cycle */
-        /* the phase x - PIC_CX pixels from now, and how many cycles from now that is (32-bit sums only) */
-        uint32_t at = ph + (uint32_t)(x - PIC_CX) * 53687091u;                       /* 2^32 / 80 */
-        uint32_t cyc = cycles + (uint32_t)(((int32_t)(ph >> 8) + (x - PIC_CX) * 209715) >> 24);
+    g_circle(PIC_CX, SEQ_CY, LFO_R / 16, C_DARK);
+    for (i = -LFO_PTS / 2; i <= LFO_PTS / 2; i++) {   /* (from the bottom round to the bottom) */
+        /* how far from now: whole waves, and the phase */
+        int32_t q = i * waves * 65536 / LFO_PTS;
+        uint32_t at = ph + ((uint32_t)q << 16), cyc = cycles + (uint32_t)((int32_t)((ph >> 16) + (uint32_t)q) >> 16);
         int32_t w = lfo_wave(shape, at, cyc);
-        int32_t y[3] = {PIC_CY * 16 - w * 52 / 16, PIC_CY * 16 - w * 52 * dp / (16 * 99), PIC_CY * 16 - w * 52 * da / (16 * 99)};   /* (1/16 px) */
-        const uint16_t col[3] = {hot(1) ? C_GREEN : RGB(30, 96, 56), C_WHITE, C_ORANGE};
         for (k = 0; k < 3; k++) {
-            if (x > 14 && (k == 0 || (k == 1 ? dp : da))) {
-                draw_curve(x, prev[k], y[k], col[k]);
-                if (k && hot((uint32_t)k + 1u))
-                    draw_curve(x, prev[k] + 16, y[k] + 16, col[k]);
+            if (k && !deep[k])
+                continue;
+            for (o = 0; o < (k && hot((uint32_t)k + 1u) ? 2 : 1); o++) {
+                g_polar(PIC_CX * 16, SEQ_CY * 16, LFO_R + w * LFO_FAR / 256 * deep[k] / 99 + o * 16, (uint32_t)(i * 65536 / LFO_PTS) << 16, &x, &y);
+                if (i > -LFO_PTS / 2)
+                    g_line16(px[k][o], py[k][o], x, y, k == 2 && dp == da && (i + LFO_PTS) / 6 % 2 ? C_WHITE : col[k]);   /* (as deep as PITCH: the two by turns) */
+                px[k][o] = x;
+                py[k][o] = y;
             }
-            prev[k] = y[k];
         }
     }
-    k = PIC_CY - lfo_wave(shape, ph, cycles) * 52 / 256;
-    g_disc(PIC_CX, k, hot(0) ? 7 : 5, C_BLACK);
-    g_disc(PIC_CX, k, hot(0) ? 5 : 3, C_BLUE);
+    k = SEQ_CY - (LFO_R + lfo_wave(shape, ph, cycles) * LFO_FAR / 256) / 16;
+    g_disc(PIC_CX, k, hot(0) ? 8 : 6, C_BLACK);
+    g_disc(PIC_CX, k, hot(0) ? 6 : 4, C_BLUE);
+    draw_sun(SEQ_CY, look.now->hear, 0, 1);
 }
 
-/* GLO's picture: a pendulum that swings a beat each way at the TEMPO (blue), over a scale whose middle is
- * no transposition: orange marks from the middle out show where TRANSP is; SWING is a short green pendulum inside that limps as
- * the rhythm does; GLIDE is a white note on the scale that jumps or slides to the next one */
-#define GLO_KEY 0x01880000              /* a key on the scale: 2.15 degrees, the 27 across the weight's swing */
+/* GLO's picture: a bar goes round the sun. TEMPO: the blue planet, a turn in four beats, its tail longer the faster it
+ * is; the beats are marks on its orbit. SWING (green): the off-beats between them, later the more it swings. Round the
+ * outside the keyboard, all twenty-seven keys, the middle one on top. TRANSP (orange): the keys from there to where it
+ * is. GLIDE (white): a note on the keys that jumps or slides to the next one, its tail longer the slower it slides */
+#define GLO_KEY 0x08D00000              /* a key on the ring: 12.4 degrees; a gap at the bottom */
+#define GLO_R 52
 static void draw_glo(void)
 {
-    uint32_t ph = (uint32_t)((hal_ms() % 120000u) * play.tempo % 120000u) * 35791u;   /* a turn: two beats (2^32 / 120000) */
-    int32_t sw = g_sin(ph) * 28 / 32768, x, y, k;                   /* degrees, about */
-    /* the scale under it is the keyboard, small: a mark a key, all twenty-seven, the black keys short and dark
-     * between the white ones, so it reads as tones. TRANSP (orange): the keys from the middle one out to where
-     * it is, and a weight at the end; up: to the right */
+    static uint32_t ph;                   /* a turn: four beats (2^32 / 240000 a ms and BPM), added up: another TEMPO goes on from where it is */
+    uint32_t gone = hal_ms() - app.glo_ms;
+    int32_t x, y, x0, y0, k, tr = app.transpose;
+    ph = app.still ? 0u : ph + (gone > 200u ? 200u : gone) * play.tempo * 17895u;
+    look_tick(app.kit ? drum[KICK] + FP_NAME : app.base + FP_NAME, hal_ms(), app.still);
     for (k = -(NKEYS / 2); k <= NKEYS / 2; k++) {
-        int32_t x0, y0, tr = app.transpose, pc = (KEY_LOWEST + NKEYS / 2 + k) % 12;
-        int32_t black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
-        uint32_t at = 0x80000000u - (uint32_t)(k * GLO_KEY);
+        int32_t pc = (KEY_LOWEST + NKEYS / 2 + k) % 12, black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
         int32_t on = k && ((tr > 0 && k > 0 && k <= tr) || (tr < 0 && k < 0 && k >= tr));
-        g_polar(PIC_CX, 78, black ? 111 : 113, at, &x, &y);
-        g_polar(PIC_CX, 78, black ? 117 : k ? 124 : 127, at, &x0, &y0);
-        g_line(x, y, x0, y0, on ? C_ORANGE : black ? RGB(84, 84, 90) : k ? RGB(170, 170, 176) : C_WHITE);
-        if (black)                        /* (a black key: thick) */
-            g_line(x + 1, y, x0 + 1, y0, on ? C_ORANGE : RGB(84, 84, 90));
+        uint32_t at = (uint32_t)(k * GLO_KEY);
+        g_polar(PIC_CX * 16, SEQ_CY * 16, 74 * 16, at, &x, &y);
+        g_polar(PIC_CX * 16, SEQ_CY * 16, (black ? 79 : 84) * 16, at, &x0, &y0);
+        g_line16(x, y, x0, y0, on ? C_ORANGE : black ? RGB(84, 84, 90) : k ? RGB(150, 150, 156) : C_WHITE);
         if (k == tr) {
-            g_polar(PIC_CX, 78, 129, at, &x, &y);
+            g_polar(PIC_CX, SEQ_CY, 90, at, &x, &y);
             g_disc(x, y, hot(3) ? 4 : 3, C_ORANGE);
         }
     }
-    {   /* SWING (green): a second, short pendulum that goes out and back once a beat, the way two steps share
-         * their time: at 50 evenly; above it, slowly and far to one side (the long step), quickly and a little
-         * to the other (the short one). It limps as the rhythm does */
-        uint32_t p = (ph * 2u) >> 16, sh = (uint32_t)play.swing * 65536u / 100u, q;
-        int32_t far = 30, g;
-        if (p < sh) {
-            q = p * 32768u / sh;
-        } else {
-            q = 32768u + (p - sh) * 32768u / (65536u - sh);
-            far = 30 * (100 - (int32_t)play.swing) / (int32_t)play.swing;
-        }
-        g = g_sin(q << 16) * far / 32768;
-        g_polar(PIC_CX * 16, 78 * 16, 54 * 16, 0x80000000u + (uint32_t)(g * 11930465), &x, &y);
-        g_line16(PIC_CX * 16, 78 * 16, x, y, C_DARK);
-        x = (x + 8) >> 4;
-        y = (y + 8) >> 4;
+    g_circle(PIC_CX, SEQ_CY, GLO_R, C_DARK);
+    for (k = 0; k < 4; k++) {             /* the beats, and the off-beat after each */
+        g_polar(PIC_CX, SEQ_CY, GLO_R, (uint32_t)k << 30, &x, &y);
+        g_disc(x, y, 4, C_BLACK);
+        g_circle(x, y, k ? 2 : 3, C_GREY);
+        g_polar(PIC_CX, SEQ_CY, GLO_R, ((uint32_t)k << 30) + (uint32_t)play.swing * 10737418u, &x, &y);
         g_disc(x, y, hot(1) ? 6 : 4, C_BLACK);
-        g_disc(x, y, hot(1) ? 5 : 3, KNOB_COL[1]);
+        g_disc(x, y, hot(1) ? 4 : 2, KNOB_COL[1]);
     }
-    /* GLIDE (white): a note on the scale, on its way to the next one as a note is: at 0 it jumps, above it
-     * slides there in the time the sound takes (an octave: 5 ms .. 2 s). The next one: the key played last or,
-     * the keys left alone, the side the weight is on, half an octave out: so it is seen arriving late, or never */
+    /* the note on the keys: at 0 it jumps, above it slides there in the time the sound takes (an octave: 5 ms .. 2 s).
+     * The next one: the key played last or, the keys left alone, half an octave up and down, a bar half each: so it is
+     * seen arriving late, or never */
     {
         uint32_t now = hal_ms();
-        int32_t dt = (int32_t)(now - app.glo_ms), want, step;
+        int32_t dt = (int32_t)(now - app.glo_ms), want, step, side;
         app.glo_ms = now;
         if (app.keys || (app.glo_key_ms && now - app.glo_key_ms < 3000u))
             want = app.glo_key * 256;
         else
-            want = sw > 0 ? -6 * 256 : 6 * 256;
+            want = ph >> 31 ? -6 * 256 : 6 * 256;
         step = (dt < 0 ? 0 : dt > 200 ? 200 : dt) * 12 * 256 / (5 + app.glide * app.glide / 5);
+        side = app.glo_pitch < want ? -1 : app.glo_pitch > want ? 1 : 0;
         if (!app.glide || app.still)
             app.glo_pitch = want;
         else if (app.glo_pitch < want)
             app.glo_pitch = app.glo_pitch + step > want ? want : app.glo_pitch + step;
         else
             app.glo_pitch = app.glo_pitch - step < want ? want : app.glo_pitch - step;
-        g_polar(PIC_CX, 78, 118, 0x80000000u - (uint32_t)(app.glo_pitch * (GLO_KEY / 256)), &x, &y);
-        g_disc(x, y, hot(2) ? 5 : 4, C_BLACK);
-        g_disc(x, y, hot(2) ? 4 : 3, C_WHITE);
+        for (k = app.glide / 5; k > 0 && side; k--) {
+            g_polar(PIC_CX, SEQ_CY, 66, (uint32_t)(app.glo_pitch + side * k * 90) * (GLO_KEY / 256u), &x, &y);
+            g_disc(x, y, 1, g_mix(C_BLACK, C_WHITE, (uint32_t)(15 - k * 14 / (app.glide / 5 + 1))));
+        }
+        g_polar(PIC_CX, SEQ_CY, 66, (uint32_t)app.glo_pitch * (GLO_KEY / 256u), &x, &y);
+        g_disc(x, y, hot(2) ? 5 : 3, C_WHITE);
     }
-    g_polar(PIC_CX * 16, 78 * 16, 96 * 16, 0x80000000u + (uint32_t)(sw * 11930465), &x, &y);
-    g_line16(PIC_CX * 16, 78 * 16, x, y, C_GREY);
-    x = (x + 8) >> 4;
-    y = (y + 8) >> 4;
-    g_disc(PIC_CX, 78, 2, C_GREY);
-    g_disc(x, y, 9, C_BLACK);
-    g_circle(x, y, 8, C_BLUE);
-    g_disc(x, y, 3, C_BLUE);
+    for (k = 15; k > 0; k--) {            /* TEMPO: 300 BPM a third of the way round */
+        g_polar(PIC_CX, SEQ_CY, GLO_R, ph - (uint32_t)k * play.tempo * 318000u, &x, &y);
+        g_disc(x, y, 1 + (15 - k) / 6, g_mix(C_BLACK, C_BLUE, (uint32_t)(15 - k)));
+    }
+    g_polar(PIC_CX, SEQ_CY, GLO_R, ph, &x, &y);
+    g_disc(x, y, hot(0) ? 9 : 7, C_BLACK);
+    g_disc(x, y, hot(0) ? 7 : 5, C_BLUE);
+    draw_sun(SEQ_CY, look.now->hear, 0, 1);
     if ((app.buttons >> B_SEL) & 1u) {    /* SEL held, for whoever works on the firmware: how busy the audio keeps the processor (now, lately at most) */
         char b[40] = "LOAD ";
         uint32_t ld = hal_load();
@@ -3626,162 +4234,250 @@ static void draw_glo(void)
         g_int(b + strlen(b), syn.limit ? syn.limit : SYN_VOICES);
         if (hal_c1_on())                  /* the second core is at work */
             strcat(b, "   2 CORES");
-        g_text(8, 62, &font_s, b, C_DARK);
+        g_text(8, 32, &font_s, b, C_DARK);
     }
 }
 
-/* FX's picture: a scene for the effect SELECT picked, drawn from its three values in their knobs' colours
- * (all dark while the effect is off); its name above, ON or OFF beside it; under it the chain, the sound
- * going through it from left to right: an effect that is on a white point, one that is off a dark ring, the
- * picked one ringed. */
-#define FS_X0 22
-#define FS_X1 218
-#define FS_CY 118
-static uint16_t fx_col(uint32_t k) { return fx.on[app.fx_sel] ? KNOB_COL[k] : C_DARK; }
-/* the sound itself: in its instrument's colour, dimmed to a fifteenths; its value k being turned: in the knob's */
-static uint16_t fx_look;                  /* the instrument's colour: looked up once a picture (draw_fx), not for every column */
-static uint16_t fx_ink(uint32_t k, int32_t a) { return !fx.on[app.fx_sel] ? C_DARK : hot(k) ? KNOB_COL[k] : look_dim(fx_look, a); }
+/* FX's picture: HOME's planets, and what the effect does done to them. For a track's sound its operators, in the
+ * instrument's colours; for ALL the four tracks, each a planet on an orbit of its own in its instrument's colour. An
+ * effect that is off leaves them as they are. What a knob turns stands out in the knob's colour while it is turned.
+ *   DISTORTION  orbits and planets get edges (GAIN: how deep; TONE: how sharp; LEVEL: how large the planets are)
+ *   FILTER      a ring at the CUTOFF; what it takes away (TYPE) is dark; RESO: a second, white line, brighter the more
+ *   PHASER      gaps in the orbits that sweep as the effect does (RATE, DEPTH), wider with the MIX
+ *   CHORUS      a second set of planets and orbits, drifting (RATE, DEPTH), as bright as the MIX
+ *   DELAY       copies behind every planet: how far apart TIME, how many REPEAT, how bright MIX
+ *   REVERB      rings going out from the middle, as far as the DECAY, as bright as the MIX, in a room (TYPE)
+ *   PUMP        (ALL) a kick is a ring out of the sun: it pulls the tracks' orbits in, but for a kit's, and they go back out
+ *               as the sound does. DEPTH: how far in, a line; TIME: the way back, a point every 50 ms. No kick for a
+ *               while: it shows how one would go */
+typedef struct { int32_t x, y, r, loud; uint32_t at; uint16_t c, ring; } planet_t;
+static uint16_t fx_hot(uint32_t k, uint16_t c) { return hot(k) ? KNOB_COL[k] : c; }
+/* a wave with flat tops: a sine pushed against its ceiling (Q8) */
+static int32_t fx_edge(uint32_t ph, int32_t push) { return clampi(g_sin(ph) / 128 * push / 16, -256, 256); }
 
-/* DIST: a sine pushed against its ceiling. The ceiling: two rails (GAIN, blue: the harder, the squarer the
- * wave under them). The wave as clipped, faint, and as it leaves, after TONE has rounded it and
- * LEVEL sized it, in the sound's colour */
-static void fx_scene_dist(const uint8_t *p)
+#define FX_PTS 96u
+static void fx_orbit(uint32_t i, uint16_t c, const uint8_t *p, uint32_t twin)
 {
-    int32_t x, lp = 0, py = 0, pr = 0;
-    for (x = FS_X0; x <= FS_X1; x += 6)
-        g_rect(x, FS_CY - 36, 3, 1, fx_col(0)), g_rect(x, FS_CY + 36, 3, 1, fx_col(0));
-    for (x = FS_X0; x <= FS_X1; x++) {
-        int32_t sn = g_sin((uint32_t)(x - FS_X0) * 32870000u);       /* a cycle and a half across */
-        int32_t c = clampi(sn * (64 + p[0] * 5) / 64, -32767, 32767);
-        int32_t y = (3 * c - (((c * c) >> 15) * c >> 15)) / 2;
-        lp += (y - lp) * (2500 + p[1] * 290) / 32768;
-        if (x > FS_X0) {
-            draw_curve(x, pr, FS_CY * 16 - y * 34 / 2048, fx_ink(1, 5));
-            draw_curve(x, py, FS_CY * 16 - lp * 34 / 2048 * p[2] / 100, fx_ink(2, 15));
+    uint32_t e = fx_lit() ? app.fx_sel : FX_N, k, pts = e == FX_DIST ? 2u * FX_PTS : FX_PTS;
+    int32_t x, y, px = 0, py = 0, drift = twin ? g_sin(fx.ch_lfo) / 64 * p[1] / 100 : 0;
+    uint32_t swept = 0;
+    if (e == FX_PHASER) {                 /* the gaps: where the effect's own sweep stands */
+        uint32_t t = (app.fx_all ? fx.all[0].ph_lfo : fx.own[0].ph_lfo) >> 16;
+        t = t < 32768u ? t : 65535u - t;
+        swept = app.still ? 0u : t * p[1] / 100u * 24000u;   /* (at most a fifth of the way round) */
+    }
+    for (k = 0; k <= pts; k++) {
+        uint32_t ph = (k % pts) * (0xFFFFFFFFu / pts + 1u);
+        int32_t out = 0;
+        if (e == FX_DIST)
+            out = fx_edge(ph * (9u + 2u * i), 16 + p[1]) * (4 + p[0] * 3 / 5) / 256;
+        else if (twin)                    /* (its orbits lean to and fro against the first) */
+            out = drift * (g_sin(ph * 2u + i * 0x30000000u) / 256) / 1024 + 16;
+        orbit_at16(i, ph, 256, out, &x, &y);
+        if (k) {
+            uint32_t gap = (ph - swept - i * 0x0A000000u) & 0x3FFFFFFFu;   /* four to an orbit */
+            if (e != FX_PHASER || gap > (4u + p[2]) * 3200000u)
+                g_line16(px, py, x, y, c);
         }
-        pr = FS_CY * 16 - y * 34 / 2048;
-        py = FS_CY * 16 - lp * 34 / 2048 * p[2] / 100;
-    }
-}
-/* FILTER: what it lets through, low notes left, high right: the curve's shape is the TYPE (the sound's colour), where it
- * turns the CUTOFF (a green mark under it), the peak there the RESO (white) */
-static void fx_scene_filter(const uint8_t *p)
-{
-    int32_t cx = FS_X0 + (p[1] > 99 ? 99 : p[1]) * (FS_X1 - FS_X0) / 99, x, py = 0, peak = p[2] * 26 / 100;
-    for (x = FS_X0; x <= FS_X1; x++) {
-        int32_t d = x - cx, a = d < 0 ? -d : d, fall, y;
-        fall = p[0] == 0 ? (d > 0 ? d * 2 : 0) : p[0] == 2 ? (d < 0 ? -d * 2 : 0) : a * 3 / 2;
-        y = (FS_CY + 2 + clampi(fall, 0, 40)) * 16 - (a < 14 ? peak * 16 * (14 - a) / 14 : 0);
-        if (x > FS_X0)
-            draw_curve(x, py, y, fx_ink(0, 15));
-        py = y;
-    }
-    g_rect(FS_X0, FS_CY + 44, FS_X1 - FS_X0, 1, C_DARK);
-    g_rect(cx - 1, FS_CY + 40, 3, 9, fx_col(1));
-    g_disc(cx, FS_CY + 2 - peak, 2 + p[2] / 40, fx_col(2));
-}
-/* PHASER: a band with four notches cut into it, sweeping from side to side as the effect does: how fast, the
- * RATE (the blue point under it); how far, the DEPTH (the green line it runs on); how deep the notches, the
- * MIX (the band itself, in the sound's colour) */
-static void fx_scene_phaser(const uint8_t *p)
-{
-    int32_t t = (int32_t)(fx.own[0].ph_lfo >> 16), range = 10 + p[1] * 50 / 100, pos, x, py = 0, j;
-    t = t < 32768 ? t : 65535 - t;
-    pos = PIC_CX + (t - 16384) * range / 16384;
-    for (x = FS_X0; x <= FS_X1; x++) {
-        int32_t y = (FS_CY - 18) * 16, best = 99;
-        for (j = 0; j < 4; j++) {
-            int32_t d = x - (pos + (2 * j - 3) * 13);
-            d = d < 0 ? -d : d;
-            best = d < best ? d : best;
-        }
-        if (best < 7)
-            y += (7 - best) * (p[2] * 34 * 16 / 100) / 7;
-        if (x > FS_X0)
-            draw_curve(x, py, y, fx_ink(2, 15));
-        py = y;
-    }
-    g_rect(PIC_CX - range, FS_CY + 34, 2 * range + 1, 1, fx_col(1));
-    g_disc(pos, FS_CY + 34, 3, fx_col(0));
-}
-/* CHORUS: the sound (in its colour) and its copy (dimmer) drifting apart and back: how far, the DEPTH; how fast, the
- * RATE (the blue point under them); how much of the copy, the MIX (its height) */
-static void fx_scene_chorus(const uint8_t *p)
-{
-    int32_t x, pa = 0, pb = 0, drift = g_sin(fx.ch_lfo) * (p[1] * 26 / 100) / 32768;
-    for (x = FS_X0; x <= FS_X1; x++) {
-        int32_t a = (FS_CY - 6) * 16 - g_sin((uint32_t)(x - FS_X0) * 43827000u) * 20 / 2048;
-        int32_t b = (FS_CY - 6) * 16 - g_sin((uint32_t)(x - FS_X0 - drift) * 43827000u) * (20 * p[2] / 100) / 2048;
-        if (x > FS_X0) {
-            draw_curve(x, pb, b, hot(1) ? fx_ink(1, 15) : fx_ink(2, 7));
-            draw_curve(x, pa, a, fx_ink(9, 15));
-        }
-        pa = a;
-        pb = b;
-    }
-    g_rect(FS_X0, FS_CY + 34, FS_X1 - FS_X0, 1, C_DARK);
-    g_disc(FS_X0 + (int32_t)(fx.ch_lfo >> 24) * (FS_X1 - FS_X0) / 256, FS_CY + 34, 3, fx_col(0));
-}
-/* DELAY: the note and its echoes: how far apart, the TIME (blue marks under them, and a point that takes that
- * long from one to the next); how slowly they fade, the REPEAT (the green line over them); how loud the first
- * one, the MIX (in the sound's colour) */
-static void fx_scene_delay(const uint8_t *p)
-{
-    int32_t gap = 16 + p[0] * 44 / 100, ms = (1300 + p[0] * 314) * 10 / 441, x = FS_X0 + 10, rq = 8 * 16, k, px = 0, py = 0;
-    g_rect(FS_X0, FS_CY + 30, FS_X1 - FS_X0, 1, C_DARK);
-    for (k = 0; x < FS_X1 && rq >= 12; k++) {   /* (the size in sixteenths of a pixel: small echoes still shrink) */
-        int32_t r = rq / 16;
-        g_disc(x, FS_CY - 4, r, k ? fx_ink(2, 10) : fx_ink(9, 15));   /* (the note itself bright, its echoes dimmer) */
-        g_rect(x, FS_CY + 27, 1, 7, fx_col(0));
-        if (k > 1)
-            g_line16(px * 16, py * 16, x * 16, (FS_CY - 4 - r - 4) * 16, fx_col(1));
         px = x;
-        py = FS_CY - 4 - r - 4;
-        x += gap;
-        rq = k ? rq * (20 + p[1] * 3 / 4) / 100 : (2 + 6 * p[2] / 100) * 16;
+        py = y;
     }
-    g_disc(FS_X0 + 10 + (int32_t)(hal_ms() % (uint32_t)ms) * gap / ms, FS_CY + 30, 2, fx_col(0));
 }
-/* REVERB: a room and a sound in the middle of it: the room's shape, the TYPE (blue); the rings that spread
- * from the sound, as far as the DECAY (in the sound's colour, fainter the further out); the sound itself, the MIX */
-static void fx_scene_reverb(const uint8_t *p)
+/* a planet: a ring, full from the middle as far as it is loud; with DISTORTION on, its edge in teeth */
+static void fx_planet(const planet_t *q, const uint8_t *p)
 {
-    static const uint8_t W[3] = {44, 86, 96}, H[3] = {30, 40, 18};
-    uint32_t ty = p[0] > 2 ? 2 : p[0];
-    int32_t far = 10 + p[1] * 70 / 100, ph = (int32_t)(hal_ms() / 40u % 18u), j, w = W[ty], h = H[ty];
-    for (j = 0; j < 5; j++) {
-        int32_t r = 6 + j * 18 + ph, v;
-        if (r >= far)
-            break;
-        v = 200 * (far - r) / far;
-        g_circle(PIC_CX, FS_CY, r, fx.on[app.fx_sel] ? fx_ink(1, 2 + v / 20) : RGB(v / 6, v / 6, v / 6));
+    if (fx_lit() && app.fx_sel == FX_DIST && q->r >= 4) {
+        int32_t tooth = 8 + p[0] * 40 / 100, px = 0, py = 0;
+        uint32_t k;
+        g_disc(q->x, q->y, q->r + 5, C_BLACK);
+        g_disc(q->x, q->y, q->loud > 24 ? q->r - 1 : 0, q->c);
+        for (k = 0; k <= 64u; k++) {
+            uint32_t ph = (k & 63u) << 26;
+            int32_t rr = q->r * 16 + fx_edge(ph * 8u, 16 + p[1]) * tooth / 256, x = q->x * 16 + g_sin(ph) * rr / 32768, y = q->y * 16 + g_sin(ph + 0x40000000u) * rr / 32768;
+            if (k)
+                g_line16(px, py, x, y, q->c);
+            if (k && q->loud > 24)
+                g_line16(q->x * 16, q->y * 16, x, y, q->c);
+            px = x;
+            py = y;
+        }
+        return;
     }
-    g_rect(PIC_CX - w, FS_CY - h, 2 * w + 1, 1, fx_col(0));
-    g_rect(PIC_CX - w, FS_CY + h, 2 * w + 1, 1, fx_col(0));
-    g_rect(PIC_CX - w, FS_CY - h, 1, 2 * h + 1, fx_col(0));
-    g_rect(PIC_CX + w, FS_CY - h, 1, 2 * h + 1, fx_col(0));
-    g_disc(PIC_CX, FS_CY, 2 + p[2] * 5 / 100, fx_ink(2, 15));
+    g_disc(q->x, q->y, q->r + 2, C_BLACK);
+    g_circle(q->x, q->y, q->r, q->c);
+    if (q->loud > 8)
+        g_disc(q->x, q->y, clampi(q->loud * q->r / 200, 1, q->r), q->c);
 }
 
+/* ALL's orbit i, pulled in towards the sun by down / 4096 */
+static void pump_orbit(uint32_t i, int32_t down)
+{
+    int32_t a = (int32_t)(40u + 18u * (i & 3u)) * 256, b = (int32_t)(32u + 14u * (i & 3u)) * 256;
+    orb.a[i] = a - (a - 30 * 256) / 256 * down / 16;
+    orb.b[i] = b - (b - 26 * 256) / 256 * down / 16;
+}
 static void draw_fx(void)
 {
-    static void (*const SCENE[FX_N])(const uint8_t *) = {fx_scene_dist, fx_scene_filter, fx_scene_phaser,
-                                                        fx_scene_chorus, fx_scene_delay, fx_scene_reverb};
-    uint32_t i, on = fx.on[app.fx_sel];
-    g_text(8, 62, &font_s, FX_INFO[app.fx_sel].name, on ? C_WHITE : C_GREY);
-    g_text_r(232, 62, &font_s, on ? "ON" : "OFF", on ? C_GREEN : C_DARK);
-    fx_look = look_of(app.base + FP_NAME)->hear;
-    SCENE[app.fx_sel](fx.p[app.fx_sel]);
-    g_rect(72, 190, 97, 1, C_DARK);
-    for (i = 0; i < FX_N; i++) {
-        int32_t cx = 72 + (int32_t)i * 19, cy = 190;
-        g_disc(cx, cy, 7, C_BLACK);
-        if (fx.on[i])
-            g_disc(cx, cy, 3, C_WHITE);
-        else
-            g_circle(cx, cy, 3, C_GREY);
-        if (i == app.fx_sel)
-            g_circle(cx, cy, 6, C_WHITE);
+    const uint8_t *p = fx_ps(), *ons = fx_ons();
+    uint32_t e = app.fx_sel, on = fx_lit(), n = app.fx_all ? SEQ_TRACKS : 6u, i, k, twin = on && e == FX_CHORUS;
+    uint32_t alg = app.base[FP_ALG] & 31u, car = carriers(alg);
+    const look_t *l = look_of(app.base + FP_NAME);
+    uint16_t main_c = app.fx_all ? C_WHITE : l->hear;
+    int32_t cut = 0, x, y, down = 0;      /* down: how far PUMP has them in (4096: all the way) */
+    uint32_t hit = 9999;                  /* ms since the kick */
+    planet_t q[6];
+
+    look_tick(app.kit ? drum[KICK] + FP_NAME : app.base + FP_NAME, hal_ms(), app.still);
+    rail_tick();
+    if (app.fx_all) {                     /* the tracks: four orbits, the start-up screen's */
+        orb.t = hal_ms();
+        orb.home = 1;
+        orb.cy = 121;
+        orb.tilt = 0x0B000000u;
+        if (on && e == FX_PUMP) {
+            static uint32_t kicks, at;    /* the last kick; none for 2 s: one for show, every 1.4 s */
+            uint32_t now = hal_ms();
+            if (kicks != fx.pump.kicks || now < at) {
+                kicks = fx.pump.kicks;
+                at = now;
+            }
+            hit = now - at;
+            down = 4096 - fx.pump.g1;
+            if (hit > 2000u) {
+                hit = (hit - 2000u) % 1400u;
+                down = p[0] * 4096 / 100 * fx_pump_down(hit * (AUDIO_FS / 100u) / (AUDIO_BLOCK * 10u), p[1]) / 256;
+            }
+            if (app.still)
+                hit = 9999, down = 0;
+        }
+        for (i = 0; i < 6u; i++) {
+            orb.a[i] = (int32_t)(40u + 18u * (i & 3u)) * 256;
+            orb.b[i] = (int32_t)(32u + 14u * (i & 3u)) * 256;
+            orb.first[i] = i < SEQ_TRACKS;
+        }
+    } else {
+        orbits(app.base, alg, 0);
+    }
+    for (i = 0; i < n; i++) {
+        q[i].at = app.fx_all ? i * 0x5A000000u + 0x20000000u : (uint32_t)(i * 0x2AAAAAAAu - 0x15555555u) + orb.turn + (uint32_t)app.swing;
+        if (app.fx_all) {
+            q[i].c = track_dark(i) || !rail[i].look ? C_DARK : rail[i].look->hear;
+            q[i].ring = q[i].c == C_DARK ? C_ORBIT : look_dim(q[i].c, 6 + rail[i].loud / 64);
+            q[i].r = 10;
+            q[i].loud = q[i].c == C_DARK ? 0 : rail[i].loud;
+        } else {
+            int32_t lvl = op_bytes(app.base, i)[FP_OL], silent = ((app.op_off >> i) & 1u) || !lvl;
+            q[i].c = silent ? C_DARK : (car >> i) & 1u ? l->hear : l->shape;
+            q[i].ring = look_dim(l->hear, 5);
+            q[i].r = 3 + lvl * lvl / 99 * lvl * 12 / 9801;
+            q[i].loud = silent || app.still ? 0 : clampi(((syn.op_level[5u - i] >> 20) - 120) * 256 / 96, 0, 256);
+        }
+        if (on && e == FX_DIST)
+            q[i].r = q[i].r * (50 + p[2] * 5 / 7) / 100;
+        if (on && e == FX_PUMP && !(part_patch(track_part(i))[FP_ALG] & KIT_FLAG)) {
+            int32_t len = (int32_t)fx_pump_len(p[1]), px = 0, py = 0;
+            for (k = 0; k <= FX_PTS; k++) {   /* DEPTH: as far in as this */
+                pump_orbit(i, p[0] * 4096 / 100);
+                orbit_at16(i, k * (0xFFFFFFFFu / FX_PTS + 1u), 256, 0, &x, &y);
+                if (k && (k & 1u))
+                    g_line16(px, py, x, y, hot(0) ? KNOB_COL[0] : look_dim(q[i].c, 4));
+                px = x;
+                py = y;
+            }
+            for (k = 0; (int32_t)k < len; k += AUDIO_FS / AUDIO_BLOCK / 20u) {   /* TIME: a point every 50 ms */
+                pump_orbit(i, p[0] * 4096 / 100 * fx_pump_down(k, p[1]) / 256);
+                orbit_at(i, q[i].at, 256, 0, &x, &y);
+                g_disc(x, y, hot(1) ? 2 : 1, hot(1) ? KNOB_COL[1] : look_dim(C_WHITE, 7));
+            }
+            pump_orbit(i, down);
+            q[i].loud = q[i].loud * fx.pump.g1 / 4096;   /* (as it is heard: not when a kick is only shown) */
+        }
+        orbit_at(i, q[i].at, 256, 0, &q[i].x, &q[i].y);
+    }
+    if (on && e == FX_FILTER) {           /* what it takes away: dark */
+        cut = 26 + (p[1] > 99 ? 99 : p[1]) * 78 / 99;
+        for (i = 0; i < n; i++) {
+            int32_t d = orb.a[i] / 256 - cut, gone = p[0] == 0 ? d : p[0] == 2 ? -d : (d < 0 ? -d : d) - 14;
+            gone = clampi(15 - gone, 3, 15);
+            q[i].c = look_dim(q[i].c, gone);
+            q[i].ring = look_dim(q[i].ring, gone);
+        }
+    }
+    if (on && e == FX_REVERB) {           /* the room, and what goes out in it */
+        static const uint8_t RW[3] = {72, 110, 110}, RH[3] = {52, 72, 40};
+        uint32_t ty = p[0] > 2 ? 2 : p[0];
+        int32_t far = 24 + p[1] * 90 / 100, step = app.still ? 0 : (int32_t)(hal_ms() / 50u % 20u), w = RW[ty], h = RH[ty], sx, sy;
+        for (k = 0; k < 6u; k++) {
+            int32_t rr = PIC_R + 4 + (int32_t)k * 20 + step;
+            if (rr < far)
+                g_circle(PIC_CX, orb.cy, rr, look_dim(fx_hot(1, main_c), 2 + (3 + p[2] / 9) * (far - rr) / far));
+        }
+        for (sx = -1; sx <= 1; sx += 2)
+            for (sy = -1; sy <= 1; sy += 2) {
+                x = PIC_CX + sx * w;
+                y = orb.cy + sy * h;
+                g_rect(sx < 0 ? x : x - 13, y, 14, 1, KNOB_COL[0]);
+                g_rect(x, sy < 0 ? y : y - 13, 1, 14, KNOB_COL[0]);
+            }
+    }
+    for (i = 0; i < n; i++)
+        if (orb.first[i]) {
+            if (twin)
+                fx_orbit(i, look_dim(fx_hot(1, q[i].c), 2 + p[2] / 12), p, 1);
+            fx_orbit(i, on && e == FX_DIST ? fx_hot(hot(1) ? 1 : 0, q[i].ring) : on && e == FX_PHASER ? fx_hot(hot(1) ? 1 : 2, q[i].ring) : q[i].ring, p, 0);
+        }
+    if (cut) {                            /* the cutoff, a ring across the orbits; RESO a second line inside it */
+        int32_t a = orb.a[0], b = orb.b[0];
+        for (k = 0; k < 2u; k++) {
+            orb.a[0] = (cut - (int32_t)k * 3) * 256;
+            orb.b[0] = orb.a[0] * 4 / 5;
+            if (!k || p[2] > 5)
+                for (i = 0; i <= FX_PTS; i++) {
+                    int32_t x1, y1;
+                    orbit_at16(0, i * (0xFFFFFFFFu / FX_PTS + 1u), 256, 0, &x1, &y1);
+                    if (i)
+                        g_line16(x, y, x1, y1, k ? look_dim(C_WHITE, 2 + p[2] / 8) : KNOB_COL[1]);
+                    x = x1;
+                    y = y1;
+                }
+        }
+        orb.a[0] = a;
+        orb.b[0] = b;
+    }
+    if (on && e == FX_DELAY)              /* the echoes, the furthest behind first */
+        for (i = 0; i < n; i++) {
+            int32_t many = 2 + p[1] / 14;
+            for (k = (uint32_t)many; k; k--) {
+                int32_t a = (3 + p[2] / 8) * (many + 1 - (int32_t)k) / many, rr = q[i].r * (16 - (int32_t)k) / 16 - (int32_t)k / 2;
+                orbit_at(i, q[i].at - k * (0x05000000u + p[0] * 1500000u), 256, 0, &x, &y);
+                rr = rr < 1 ? 1 : rr;
+                g_disc(x, y, rr + 1, C_BLACK);
+                if (q[i].loud > 24)
+                    g_disc(x, y, rr, look_dim(fx_hot(hot(0) ? 0 : 1, q[i].c), a));
+                else
+                    g_circle(x, y, rr, look_dim(fx_hot(hot(0) ? 0 : 1, q[i].c), a));
+            }
+        }
+    for (i = 0; twin && i < n; i++) {     /* the copies, drifting ahead and behind */
+        orbit_at(i, q[i].at + (uint32_t)(g_sin(fx.ch_lfo) * (int32_t)(p[1] * 60)) + 0x04000000u, 256, 2, &x, &y);
+        g_disc(x, y, q[i].r + 1, C_BLACK);
+        g_circle(x, y, q[i].r, look_dim(fx_hot(2, q[i].c), 3 + p[2] / 10));
+    }
+    for (i = 0; i < n; i++)
+        fx_planet(&q[i], p);
+    g_disc(PIC_CX, orb.cy, PIC_R + 4, C_BLACK);
+    draw_sun(orb.cy, main_c, 0, 1);
+    if (hit < 300u)                       /* PUMP: the kick */
+        g_circle(PIC_CX, orb.cy, PIC_R + 2 + (int32_t)hit / 10, look_dim(C_WHITE, 15 - (int32_t)hit / 22));
+
+    g_text(8, 32, &font_s, FX_INFO[e].name, on ? C_WHITE : C_GREY);
+    g_text_r(232, 32, &font_s, on ? "ON" : "OFF", on ? C_GREEN : C_GREY);
+    if (app.note && (int32_t)(app.note_until - hal_ms()) > 0)
+        return;                           /* (the footer says something else for a moment) */
+    for (i = 0; i < (app.fx_all ? FX_ALL_N : FX_N); i++) {   /* the chain, bottom left: full, the ones that are on; a ring round the picked one */
+        g_disc(12 + (int32_t)i * 12, Y_FOOT + 4, ons[i] ? 3 : 1, ons[i] ? main_c : C_GREY);
+        if (i == e)
+            g_circle(12 + (int32_t)i * 12, Y_FOOT + 4, 5, C_WHITE);
     }
 }
 
@@ -3878,7 +4574,7 @@ static void app_draw(void)
     char b[24], *s;
     uint32_t i;
     g_clear(C_BLACK);
-    if (syn.any_held || (play.nsound[0] | play.nsound[1] | play.nsound[2] | play.nsound[3]))
+    if (syn.any_held || (play.nsound[0] | play.nsound[1] | play.nsound[2] | play.nsound[3] | play.nsound[ARP_T]))
         app.sounded = hal_ms();
     orbits_turn(app.page == PG_HOME && hal_ms() - app.touched > 20000u && hal_ms() - app.sounded > 20000u && !app.still);   /* 20 s alone and without a note: they go round, slowly */
     if ((int32_t)(app.boot_until - hal_ms()) > 0) {
@@ -3887,8 +4583,8 @@ static void app_draw(void)
         return;
     }
     for (i = 0; i < 4u; i++)
-        if (PAGES[app.page].value[i] != V_NONE)
-            draw_value(i, PAGES[app.page].value[i]);
+        if (page_value(i) != V_NONE)
+            draw_value(i, page_value(i));
     if ((int32_t)(app.imp_until - hal_ms()) > 0) {           /* sounds just came from a computer */
         char a[16], b[8];
         uint32_t k;
@@ -3926,7 +4622,7 @@ static void app_draw(void)
     if (app.say_at && hal_ms() - app.say_at < 750u && !app.still) {   /* a state just changed by hand: large, for a moment */
         const font_t *f = app.page != PG_SEQ && app.page != PG_ARP && g_text_w(&font_l, app.say) <= 208 ? &font_l : &font_m;   /* (a long one, and over the loop or the notes: the middle size) */
         int32_t tw = g_text_w(f, app.say);
-        int32_t cy = app.page == PG_HOME ? orb.cy : app.page == PG_SEQ || app.page == PG_ARP ? SEQ_CY : PIC_CY;   /* (over the ring, wherever it is) */
+        int32_t cy = SEQ_CY;              /* (over the ring) */
         g_rect(PIC_CX - tw / 2 - 8, f == &font_l ? cy - 20 : cy - 13, tw + 16, f == &font_l ? 42 : 26, C_BLACK);
         g_text(PIC_CX - tw / 2, f == &font_l ? cy - 13 : cy - 6, f, app.say, app.say_col);
     }
@@ -3935,18 +4631,26 @@ static void app_draw(void)
         goto right;
     }
     i = 8;                                /* (which page it is, its picture and its button's light say) */
-    if ((int32_t)(app.saved_until - hal_ms()) > 0)
+    if (app.page != PG_FX && (int32_t)(app.saved_until - hal_ms()) > 0)   /* (FX: the chain is there; the word is said large too) */
         i = (uint32_t)g_text((int32_t)i, Y_FOOT, &font_s, "SAVED", C_GREEN) + 8u;
     if (app.note && (int32_t)(app.note_until - hal_ms()) > 0)
         i = (uint32_t)g_text((int32_t)i, Y_FOOT, &font_s, app.note, C_ORANGE) + 8u;
+    if (app.cmp && i == 8u)
+        i = (uint32_t)g_text((int32_t)i, Y_FOOT, &font_s, "BEFORE", C_ORANGE) + 8u;
     if (app.page == PG_GLO && i == 8u)    /* what SELECT turns here */
         g_text(g_text(8, Y_FOOT, &font_s, "TOUCH ", C_GREY), Y_FOOT, &font_s, FEEL_NAME[touch_feel], C_WHITE);
 right:
-    if (app.voice < INSTR_N && PLAYED() && i == 8u)   /* the instrument's versions (ALGORITHM): a dot each, the one it is in full */
+    if (app.voice < INSTR_N && PLAYED() && app.page != PG_FX && i == 8u)   /* the instrument's versions (ALGORITHM): a dot each, the one it is in full */
         for (i = 0; i < INSTR_VER; i++) {
             uint32_t on = i == app.voice % INSTR_VER;
             g_disc(12 + (int32_t)i * 10, Y_FOOT + 4, on ? 3 : 1, on ? look_of(app.base + FP_NAME)->hear : C_GREY);
         }
+    if (app.page == PG_FX && app.fx_all) {   /* (ALL: no one sound's page) */
+        g_text_r(208, Y_FOOT, &font_s, "ALL", C_WHITE);
+        draw_battery();
+        hal_present(fb);
+        return;
+    }
     g_int(b, voice_number());             /* "3 church": the number grey, the name in its colour */
     s = b + strlen(b);
     *s++ = 0;
@@ -3990,15 +4694,11 @@ static uint32_t seq_holds(void)
 static uint32_t app_unsaved(void)
 {
     static uint32_t at, is;
-    const sound_t *sd = &store.sound[app.voice % NSLOTS];
-    uint32_t now = hal_ms(), f, on = app.kit;
+    uint32_t now = hal_ms();
     if (at && now - at < 200u)
         return is;
     at = now | 1u;
-    for (f = 0; f < FX_N; f++)
-        on |= (uint32_t)(fx.on[f] & 1u) << f;
-    is = sd->used == 1u && (memcmp(sd->patch, app.base, FP_SIZE) || sd->tone != app.tone || sd->attack != app.attack ||
-                           sd->release != app.release || sd->fx_on != on || memcmp(sd->fx_p, fx.p, sizeof fx.p));
+    is = app.cmp || hands_edited();
     is |= loop.pending && (loop.failed || now - loop.first > 2u * LOOP_LONGEST);   /* (no room for it, it does not go in, or a recording over USB holds it back) */
     return is;
 }
@@ -4020,8 +4720,8 @@ static void app_leds(void)
     uint32_t mid_b = 0, mid_k = 0, breath_b = 0, t;
     /* a glow on every key and every button but PLAY and REC (whose red would say something), to find them in the dark */
     const uint32_t glow_b = ((1u << NB) - 1u) & ~(1u << B_PLAY | 1u << B_REC);
-    for (i = 0; i < FX_N; i++)            /* FX: lit as long as any effect is on, whatever the page */
-        if (fx.on[i])
+    for (i = 0; i < FX_ALL_N; i++)        /* FX: lit as long as any effect is on, whatever the page */
+        if ((i < FX_N && fx.on[i]) | fx.all_on[i])
             b |= 1u << B_FX;
     if ((int32_t)(app.boot_until - hal_ms()) > 0) {   /* the start-up screen: a light runs up the keys, its tail fading */
         int32_t at = (int32_t)((SPLASH_MS - (app.boot_until - hal_ms())) * (NKEYS + 10u) / SPLASH_MS), d;
@@ -4050,36 +4750,36 @@ static void app_leds(void)
     }
     if (app_unsaved())                    /* SAVE breathes while there is something it would keep */
         breath_b |= 1u << B_SAVE;
-    if (play.mode == PM_ARP) b |= 1u << B_ARP;
-    if (play.mode == PM_SEQ) b |= 1u << B_SEQ;
+    if (play.mode & PM_ARP) b |= 1u << B_ARP;
+    if (play.mode & PM_SEQ) b |= 1u << B_SEQ;
     /* PLAY / STOP has two lights, a red and a green one. Green: it runs; dark for a blink before every beat, so
      * it comes on with the beat. Both together (amber) at the start of a bar: the loop's "one", found without
      * the screen. Red: it stands still and holds something to play: a loop recorded, or the arpeggiator stopped
      * with its notes. Green breathing: REC is waiting for the first key. Dark: nothing there */
-    if (play.mode == PM_SEQ && play.playing) {
+    if ((play.mode & PM_SEQ) && play.playing) {
         uint32_t at = play.lpos % SEQ_BEAT;
         if (play.stop)                    /* it stops with the bar: red and green in turn */
             b |= 1u << (hal_ms() / 160u % 2u ? LED_PLAY_GREEN : B_PLAY);
         else if (at < SEQ_BEAT / 100u * 85u)
             b |= 1u << LED_PLAY_GREEN;
         if (!play.stop && !play.open && play.lpos / SEQ_BEAT % 4u == 0u && at < SEQ_BEAT / 4u) b |= 1u << B_PLAY;
-    } else if (play.mode == PM_ARP && play.nkeys && !play.arp_stop) {
+    } else if ((play.mode & PM_ARP) && play.nkeys && !play.arp_stop) {
         uint32_t beat = (hal_ms() % 60000u) * play.tempo % 60000u;
         if (beat < 50000u) b |= 1u << LED_PLAY_GREEN;
-    } else if (play.mode == PM_SEQ && app.rec == 1u) {
+    } else if ((play.mode & PM_SEQ) && app.rec == 1u) {
         b |= 1u << LED_PLAY_BREATH;
-    } else if ((play.mode == PM_ARP && play.arp_stop && play.nkeys) || (play.mode == PM_SEQ && seq_holds())) {
+    } else if (((play.mode & PM_ARP) && play.arp_stop && play.nkeys) || ((play.mode & PM_SEQ) && seq_holds())) {
         b |= 1u << B_PLAY;
     }
     if (app.rec == 1u || (app.rec == 2u && (hal_ms() / 250u) & 1u)) b |= 1u << B_REC;   /* REC: lit; STEP: blinking */
-    if ((app.page == PG_FX && fx.on[app.fx_sel]) || (app.page == PG_ARP && play.hold == 1u) ||   /* (HOLD: the keys are its; LOOP: yours again, dark) */
+    if ((app.page == PG_FX && fx_lit()) || (app.page == PG_ARP && play.hold == 1u) ||   /* (HOLD: the keys are its; LOOP: yours again, dark) */
         ((app.page == PG_EDIT || app.page == PG_ENV) && !((app.op_off >> app.op) & 1u)))
         b |= 1u << B_SEL;
     /* the keys: lit, the picked track's notes (the arpeggiator's); at the mid level, the other tracks' */
-    for (t = 0; t < (play.mode == PM_SEQ ? SEQ_TRACKS : 1u); t++)
+    for (t = 0; t <= ARP_T; t++)
         for (i = 0; i < play.nsound[t] && i < 4u; i++) {
             uint32_t bit = key_light((int32_t)play.sounding[t][i] - (part_kit(play.spart[t]) ? 0 : play.shift));
-            if (play.mode != PM_SEQ || t == play.pattern % SEQ_TRACKS)
+            if (t == ARP_T || t == play.pattern % SEQ_TRACKS)
                 k |= bit;
             else
                 mid_k |= bit;

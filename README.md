@@ -46,16 +46,21 @@ Press a button to open its page. The four knobs change the four values at the to
 | **EDIT** | ratio | fine | level | detune | one operator |
 | **ENV** | attack | decay | sustain | release | one operator's envelope |
 | **LFO** | rate | shape | pitch | level | slow movement |
-| **FX** | | | | | three values for each effect |
+| **FX** | *its three values* | | | for: a track or ALL | the effect SELECT picked |
 | **ARP** | mode | octaves | rate | gate | the arpeggiator |
 | **SEQ** | step | rate | gate | length | the looper |
 | **GLO** | tempo | swing | glide | transpose | everything; SELECT: how the keys feel |
 
 <p>
-<img src="docs/img/page-env.png" width="200" alt="ENV: an operator's envelope"> <img src="docs/img/page-lfo.png" width="200" alt="LFO: three waves"> <img src="docs/img/page-fx.png" width="200" alt="FX: the filter's curve"> <img src="docs/img/page-seq.png" width="200" alt="SEQ: four tracks as four rings">
+<img src="docs/img/page-env.png" width="200" alt="ENV: an operator's envelope"> <img src="docs/img/page-lfo.png" width="200" alt="LFO: three waves"> <img src="docs/img/page-fx.png" width="200" alt="FX: the filter over the planets"> <img src="docs/img/page-seq.png" width="200" alt="SEQ: the four tracks round each other">
 </p>
 
-The effects are distortion, filter, phaser, chorus, delay and reverb.
+The effects are distortion, filter, phaser, chorus, delay and reverb. SELECT picks one, SEL switches it.
+KNOB 4 says whom it is for: a track, or ALL for everything you hear.
+ALL has a seventh, past reverb: **PUMP**. Each kick of a drum kit pushes the other sounds down for a moment: DEPTH is how far, TIME how
+long they take to come back.
+Tap SEL and the effect stays on. Hold SEL and it is on only while you hold it; delay and reverb ring out after that.
+Turn a knob fast for larger steps. ALL's effects are not kept when the FM-1 is switched off.
 
 ## The other controls
 
@@ -65,16 +70,28 @@ The effects are distortion, filter, phaser, chorus, delay and reverb.
 | ALGORITHM | Picks one of the instrument's five versions (on HOME, SEQ and ARP). On the other pages it changes how the six operators are connected (32 ways) |
 | SELECT | Picks the operator, the effect or the track. On GLO it sets TOUCH: LIGHT if you play softly, MEDIUM, HEAVY if everything comes out too loud, or FIXED for the same loudness on every note |
 | SEL | Switches what you picked on or off |
+| hold SEL on HOME | Plays the sound as it was before you changed it. Let go: with your changes |
+| SEL + HOME, on HOME | Undoes your changes to the sound; again: brings them back |
 | MASTER | Volume |
 | OCT− / OCT+ | Octave down or up, both together: back to the middle |
 | hold SAVE | Saves an edit. Built-in instruments stay untouched; the first save makes a copy in your sounds |
-| hold FX | All effects off |
+| hold FX | All effects off (on ALL: only those of ALL) |
+
+## Play an arpeggio over the loop
+
+Press **ARP** while the loop plays: the arpeggio runs in time with it, in the sound you have picked. The notes sit on a spiral, one turn per octave, higher notes further out. The green dot shows where the loop is.
+
+1. **SEL** is HOLD: tap keys and the notes stay. **SEL** again is LOOP: the arpeggio goes on and the keys are free for a melody.
+2. **REC** writes the arpeggio into the picked track. An empty track takes the arpeggiator's RATE.
+3. **REC** again: the track plays it now, and the arpeggiator lets go.
+
+**PLAY** on the ARP page stops the arpeggio, on the other pages the loop.
 
 ## Play a drum kit
 
-Turn **PRESETS** past Percussion to **21 FM KIT**. Turn **ALGORITHM** to change all twelve hits together.
-The five versions are **FM KIT** (original), **TIGHT KIT** (short and punchy), **DEEP KIT** (lower and longer),
-**METAL KIT** (bright and biting) and **GLASS KIT** (ringing tones).
+Turn **PRESETS** past Percussion to **21**, the drum kits. Turn **ALGORITHM** to change all twelve hits together.
+The five versions are **TAPE KIT** (dry and dead, onto a tape), **BOX KIT** (a small rhythm box), **DUST KIT** (a worn sample),
+**FELT KIT** (soft kick, brushes) and **AMP KIT** (a long low kick through an amp).
 
 HOME follows the last drum struck on the selected track. Play a kick and a hat in turn to see how
 their operator shapes, sizes and orbits differ. The same twelve hits repeat each octave.
@@ -116,9 +133,12 @@ An FM sound is made of six operators. Here they are planets.
 3. Press **REC** again when you have what you want. **PLAY** starts the loop, and stops it when the bar is over (press it twice to stop at once).
 4. Turn **SELECT** to the next track, pick another sound with **PRESETS** and record over it.
 
+The track you picked is the large line outside: it goes out for high notes and in for low ones. The other three are the small
+rings inside. The green hand shows where the loop is; it is red while you record.
+
 Good to know:
 
-- A loop is one to four bars long, and all four tracks share its length.
+- A loop is one to four bars long, and all four tracks share its length. The marks at the edge are the bars.
 - **Loops save themselves** about two seconds after the last change. They are still there after you switch it off.
 - Hold **REC** to empty the track. **SEL + REC** takes back the last thing you did.
 - **Mute tracks for a break:** while the loop plays, hold **SEL** and press **F, G, A or B** (the lowest four white keys) for track 1, 2, 3 or 4.
@@ -133,6 +153,9 @@ Good to know:
 built-in sound you had changed moves to your next free place. Make a backup first anyway.
 
 - Turn the knobs until you like it, then **hold SAVE**. Built-in instruments stay as they came; the first save makes a copy in your sounds. Later saves replace that copy.
+  The copy has a number after its name (SOFT PLU 2: names have ten letters).
+- Turn a knob fast and it takes larger steps. Slowly, it is exact.
+- Changes you did not save stay while you try other sounds, until you switch the FM-1 off (the last 16 changed sounds).
 - Want an instrument back as it was? The tool below can do that. The five versions of instrument 1 are places 1 to 5, those of
   instrument 2 are 6 to 10, and so on: `--clear 7` brings back the second version of instrument 2.
 - **DX7 sounds and backups** go through a small tool on your computer. It's in this repository, and new sounds go into the

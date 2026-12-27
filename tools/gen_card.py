@@ -14,15 +14,15 @@ ROOT = Path(__file__).resolve().parent.parent
 SHOTS = ROOT / "build/card"
 SIZE, GAP = 1024, 16                   # 3 x 320 + 4 x 16
 CELL = (SIZE - 4 * GAP) // 3
-PLAYED, NUMBERS = 26, 58               # the values above the picture: a thin strip, or large numbers
+PLAYED = 26                            # the values above the picture: a thin strip
 FOOT = 219
 TRACK = [(0, 0, 58, 46)]               # "track 4"
 MODE = [(0, 0, 90, 46)]                # "order 1/16"
-OP = [(0, 0, 62, 76), (192, 0, 240, 76)]   # "op 1", "x1"
+OP = [(0, 0, 62, 46), (192, 0, 240, 46)]   # "op 1", "x1"
 CARD = [                               # screen, its values' height, boxes to clear, the square cut out: centre x, centre y, side
-    ("home", PLAYED, [], 120, 121, 212), ("seq3", PLAYED, TRACK, 120, 118, 200), ("lfo", NUMBERS, [], 120, 132, 222),
-    ("arp", PLAYED, MODE, 120, 121, 216), ("splash", 0, [(0, 197, 240, 240)], 120, 113, 184), ("env", NUMBERS, OP, 119, 140, 222),
-    ("seq4", PLAYED, TRACK, 120, 121, 200), ("glo", NUMBERS, [], 120, 141, 160), ("seq1", PLAYED, TRACK, 120, 121, 200),
+    ("home", PLAYED, [], 120, 121, 212), ("seq3", PLAYED, TRACK, 120, 118, 200), ("lfo", PLAYED, [], 120, 121, 200),
+    ("arp", PLAYED, MODE, 120, 121, 216), ("splash", 0, [(0, 197, 240, 240)], 120, 113, 184), ("env", PLAYED, OP, 119, 130, 222),
+    ("seq4", PLAYED, TRACK, 120, 121, 200), ("glo", PLAYED, [(0, 0, 240, 34)], 120, 121, 188), ("seq1", PLAYED, TRACK, 120, 121, 200),
 ]
 
 

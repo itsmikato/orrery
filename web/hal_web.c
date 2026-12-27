@@ -246,7 +246,7 @@ EXPORT void web_test_still(uint32_t on) { app.still = (uint8_t)on; }
 /* for the tests: the player (mode, playing, the step, the arpeggiator's keys, recording, the cursor) */
 EXPORT uint32_t web_test_play(void)
 {
-    return play.mode | (uint32_t)play.playing << 2 | (uint32_t)play.now << 4 | (uint32_t)play.nkeys << 12 |
+    return play.mode | (uint32_t)play.playing << 2 | (uint32_t)(play.mode & PM_SEQ ? play.now : play.arp_now) << 4 | (uint32_t)play.nkeys << 12 |
            (uint32_t)(app.rec != 0) << 20 | (uint32_t)(play.hold & 3u) << 21 | (uint32_t)app.cursor << 24;
 }
 /* where it is (0..255) | the place SAVE points at << 8 | SAVE's question up << 16 | places of yours in use << 17 */
@@ -263,14 +263,26 @@ EXPORT uint32_t web_test_eg(uint32_t k) { return op_bytes(app.base, app.op)[(k <
 EXPORT uint32_t web_test_fx(uint32_t i, uint32_t k) { return store.sound[i % NSLOTS].fx_on | (uint32_t)store.sound[i % NSLOTS].fx_p[k / 3u % FX_N][k % 3u] << 8; }
 /* letter k of place i's name */
 EXPORT uint32_t web_test_name(uint32_t i, uint32_t k) { return store.sound[i % NSLOTS].patch[FP_NAME + k % 10u]; }
+/* which instrument's look a sound with that name has (-1: the plain one); the name is written to web_sysex_buf */
+EXPORT int32_t web_test_look(void) { const look_t *l = look_of(web_sx); return l == &LOOK_PLAIN ? -1 : (int32_t)(l - LOOKS); }
+/* the hands' ATTACK, RELEASE and TONE (8 bits each), whether the sound before is being heard, whether SAVE would keep something */
+EXPORT uint32_t web_test_shape(void) { return (uint32_t)(uint8_t)app.tone | (uint32_t)(uint8_t)app.attack << 8 | (uint32_t)(uint8_t)app.release << 16 | (uint32_t)app.cmp << 24 | hands_edited() << 25; }
+/* the hands' operators that are switched off */
+EXPORT uint32_t web_test_oper(void) { return app.op_off; }
+/* the hands' picked operator: LEVEL, RATIO, and which it is */
+EXPORT uint32_t web_test_op(void) { return op_bytes(app.base, app.op)[FP_OL] | (uint32_t)op_bytes(app.base, app.op)[FP_FC] << 8 | (uint32_t)app.op << 16; }
 /* place i's TONE (as kept), or -128 for an empty place */
 EXPORT int32_t web_test_tone(uint32_t i) { return store.sound[i % NSLOTS].used ? store.sound[i % NSLOTS].tone : -128; }
 EXPORT uint32_t web_test_step(uint32_t i) { return step_n(seq_step(play.pattern, i)); }
 /* how many steps the picked track's step i lasts; how many notes track t is sounding now */
 EXPORT uint32_t web_test_step_len(uint32_t i) { return step_len(seq_step(play.pattern, i)); }
-EXPORT uint32_t web_test_sounding(uint32_t t) { return play.nsound[t % SEQ_TRACKS]; }
+EXPORT uint32_t web_test_sounding(uint32_t t) { return play.nsound[t % (SEQ_TRACKS + 1u)]; }
 EXPORT uint32_t web_test_mute(void) { return play.mute | (uint32_t)play.flip << 8; }   /* the silent tracks, and those waiting for the bar */
 EXPORT uint32_t web_test_loop(void) { return play.bars | (uint32_t)play.tempo << 8 | (uint32_t)play.open << 24 | (uint32_t)play.free << 25 | (uint32_t)play.playing << 26 | (uint32_t)!!play.stop << 27; }
+EXPORT uint32_t web_test_lpos(void) { return play.lpos; }          /* where the loop is, SEQ_BEAT to a beat */
+EXPORT uint32_t web_test_arp_step(void) { return play.step; }      /* how many notes the arpeggiator played since its start */
+EXPORT uint32_t web_test_step_note(uint32_t i) { seq_step_t *st = seq_step(play.pattern, i); return step_n(st) ? st->note[0] : 0u; }
+EXPORT uint32_t web_test_trate(void) { return play.trate[play.pattern % SEQ_TRACKS]; }
 EXPORT uint32_t web_test_gate(void) { return play.seq_gate; }
 EXPORT uint32_t web_test_picked(void) { return play.pattern; }
 EXPORT uint32_t web_test_rec(void) { return app.rec; }   /* 0 off, 1 REC, 2 STEP */
@@ -285,8 +297,26 @@ EXPORT int32_t web_test_hands(void)
         on |= (uint32_t)(fx.on[f] != 0) << f;
     return (int32_t)((uint32_t)(uint8_t)app.tone | on << 8);
 }
+/* ALL's effects: which are on; its picked effect's three values (from bit 8, eight each) */
+EXPORT uint32_t web_test_all(void)
+{
+    uint32_t f, on = 0;
+    for (f = 0; f < FX_N; f++)
+        on |= (uint32_t)(fx.all_on[f] != 0) << f;
+    return on | (uint32_t)fx.all_p[app.fx_sel][0] << 8 | (uint32_t)fx.all_p[app.fx_sel][1] << 16 | (uint32_t)fx.all_p[app.fx_sel][2] << 24;
+}
+/* whom the FX page is for (0..3 a track, 4 ALL), and the shared effects still running (bits 8..10) */
+EXPORT uint32_t web_test_fxfor(void) { return (uint32_t)val_get(V_FXFOR) | (uint32_t)fx.run[0] << 8 | (uint32_t)fx.run[1] << 9 | (uint32_t)fx.run[2] << 10; }
 /* the parts: a track (1..4) gets the sound of place i; a note of a part on or off; how many notes of a part sound */
-EXPORT void web_test_track(uint32_t part, uint32_t i) { syn_set_track(part, store.sound[i % NSLOTS].patch, 0); }
+EXPORT void web_test_track(uint32_t part, uint32_t i)
+{
+    uint8_t p[FP_SIZE];
+    memcpy(p, store.sound[i % NSLOTS].patch, sizeof p);
+    p[FP_ALG] |= store.sound[i % NSLOTS].fx_on & KIT_FLAG;
+    syn_set_track(part, p, 0);
+}
+/* which of the drums (src/kit.c) pad sound id of the kit in the hands is */
+EXPORT uint32_t web_test_drum(uint32_t id) { return kit_drum(part_patch(0), id % KIT_N); }
 EXPORT void web_test_part_note(uint32_t part, uint32_t note, uint32_t vel) { uint32_t s = hal_lock(); syn_event_part(part, note, vel); hal_unlock(s); }
 /* a track's effects: which are on (bit e), and effect e's three values (the others as usual) */
 EXPORT void web_test_track_fx(uint32_t part, uint32_t on, uint32_t e, uint32_t a, uint32_t b, uint32_t c)

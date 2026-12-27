@@ -30,7 +30,7 @@ static const look_t LOOKS[INSTR_N / INSTR_VER] = {   /* in the order of tools/in
     {RGB(64, 232, 116),  RGB(20, 140, 120),  0, 0, 0,    2, 8, 0, 0, 0},     /* pluck: a hop and rings */
     {RGB(255, 80, 224),  RGB(130, 70, 255),  0, 0, 0,    0, 10, 0, 0, 12},   /* keys: a hop and a flash of rays */
     {RGB(255, 196, 176), RGB(224, 104, 150), 2, 20, 9,   0, 0, 0, 0, 0, 0, 9},    /* choir: the orbits breathe, a faint glow */
-    {RGB(176, 224, 90),  RGB(90, 160, 80),   10, 4, 44,  0, 16, 0, 0, 0},    /* mallets: struck, the bar shivers */
+    {RGB(190, 255, 70),  RGB(0, 170, 130),   0, 0, 0,    1, 12, 12, 6, 0, 0, 16},   /* club: a beat pushes all of them out, on round they go, a light behind */
     {RGB(255, 214, 60),  RGB(255, 140, 30),  0, 0, 0,    0, 0, 0, 0, 30},    /* horns: rays */
     {RGB(236, 204, 150), RGB(176, 112, 96),  0, 0, 0,    0, 0, 2, 0, 0, 30, 0},   /* tape: the reel turns unsteadily */
     {RGB(196, 206, 140), RGB(124, 116, 150), 9, 7, 11,   0, 0, 0, 0, 0, 9, 0},    /* lo-fi: a worn tape's flutter */
@@ -72,13 +72,39 @@ static struct {
     int32_t loud[6], most;                /* how loud each operator is (0..256), a little behind; the loudest */
 } look = {.now = &LOOK_PLAIN};
 
+/* how long a name is without the number at its end (one or two digits, a space before them if there is room): 0, it has none */
+static uint32_t look_stem(const uint8_t *name)
+{
+    uint32_t n = 10, d = 0;
+    while (n && name[n - 1u] == ' ')
+        n--;
+    while (n && d < 2u && name[n - 1u] >= '0' && name[n - 1u] <= '9')
+        n--, d++;
+    if (!d)
+        return 0;
+    while (n && name[n - 1u] == ' ')
+        n--;
+    return n;
+}
 static const look_t *look_of(const uint8_t *name)
 {
-    uint32_t i, k;
+    uint32_t i, k, n;
     for (i = 0; i < INSTR_N; i++) {
         for (k = 0; k < 10u && INSTR_VMEM[i][118u + k] == name[k]; k++)
             ;
         if (k == 10u)
+            return &LOOKS[i / INSTR_VER];
+    }
+    n = look_stem(name);                  /* a copy with a number after its name (name_copy, src/app.c): "SOFT PLU 2" */
+    for (i = 0; n && i < INSTR_N; i++) {
+        const uint8_t *of = &INSTR_VMEM[i][118];
+        for (k = 0; k < n && of[k] == name[k]; k++)
+            ;
+        if (k < n)
+            continue;
+        while (k < 8u && of[k] == ' ')
+            k++;
+        if (k == 8u)                      /* (all of its first eight letters: those a copy keeps) */
             return &LOOKS[i / INSTR_VER];
     }
     return &LOOK_PLAIN;

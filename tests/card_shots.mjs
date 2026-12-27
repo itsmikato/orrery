@@ -41,6 +41,6 @@ for (const bars of [1, 3, 4]) { loop(bars); run({ 1: 2050, 3: 2460, 4: 2870 }[ba
 boot(); run(2700); e.web_midi(0xC0, 15, 0); run(900); keys([0, 7, 12]); run(330); png("home");
 boot(); run(2700); e.web_midi(0xC0, 40, 0); run(300); tap("ARP"); { const held = []; for (const k of [7, 0, 14, 4, 11]) { held.push(k); keys(held); run(60); } } run(940); png("arp");
 boot(); run(2700); e.web_midi(0xC0, 15, 0); run(100); tap("ENV"); keys([0]); run(120); png("env"); keys([]);
-tap("LFO"); e.web_enc(5, 45); e.web_enc(6, 20); run(900); png("lfo");
-tap("GLO"); e.web_enc(6, 5); run(1100); png("glo");
+tap("LFO"); e.web_enc(5, 45); e.web_enc(6, 20); run(2900); png("lfo");
+tap("GLO"); e.web_enc(6, 5); run(3100); png("glo");
 console.log("card shots:", out);

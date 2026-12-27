@@ -712,7 +712,7 @@ INSTRUMENTS = [
 ]
 VERSIONS = 5
 
-# Every version rewires all seven voices. Keep the first identical to the standalone FM KIT.
+# The kits up to 1.5.1 (KITS): every version rewires all seven voices. The first is the standalone FM KIT.
 # Name, algorithm, pitch offset, decay/release rate offset, carrier gain, modulator gain.
 import os
 SONGBOOK = os.environ.get('SONGBOOK') != '0'   # the bank since 1.4: by what a sound does in a song (SONGBOOK=0: the 1.3 bank)
@@ -831,29 +831,65 @@ patch('SOFT CHOIR','CHOIR',-1,-5,3,10,0,8,chorus=[10,44,30],reverb=[1,64,28])
 voices['TAPE KEYS'][0][:] = [x - 5 if j < 102 and j % 17 == 14 and 6 - j // 17 in HEARD[voices['TAPE KEYS'][0][110] + 1] else x
                              for j, x in enumerate(voices['TAPE KEYS'][0])]
 
+# What Currents, The Slow Rush and Deadbeat are made of and the bank had not: an octave lead, string stabs, a gated voice,
+# a house piano and a rave chord (the chord is in the operators), a mono synth's bass, a club's
+def hit(d1, d2, mid=0, off=None, a=99):
+    return (a, d1, d2, d2 if off is None else off), (99, mid, 0, 0)
+def saw(r, l, m, det, env, menv): return op(r, l, *env, det=det, vel=1), op(r, m, *menv, vel=2, hi=18)
+_s, _sm = ((92, 40, 34, 56), (99, 97, 95, 0)), ((90, 38, 32, 54), (99, 92, 86, 0))
+_b, _bm = ((97, 44, 30, 66), (99, 90, 80, 0)), ((98, 52, 40, 66), (99, 72, 50, 0))
+_r, _rm = ((99, 48, 40, 58), (99, 76, 0, 0)), ((99, 54, 44, 58), (99, 66, 0, 0))
+CLUB = [
+    (voice("OCTA LEAD", 5, 6, [*saw(1, 99, 82, -4, _s, _sm), *saw(2, 92, 76, 3, _s, _sm), *saw(1, 94, 84, 5, _s, _sm)], lfo=(36, 12, 14, 0, 4, 2)),
+     {PHASER: (10, 46, 26), CHORUS: (20, 58, 46), DELAY: (46, 34, 18), REVERB: (HALL, 58, 24)}),
+    (voice("STAB STR", 5, 6, [op(1, 94, (80, 46, 36, 62), (99, 92, 80, 0), det=-4, vel=2), op(1, 82, (82, 46, 36, 60), (99, 88, 74, 0), vel=3, hi=22),
+                              op(1, 94, (78, 46, 36, 62), (99, 92, 80, 0), det=5, vel=2), op(2, 78, (82, 48, 36, 60), (99, 86, 72, 0), vel=3, hi=24),
+                              op(2, 80, (78, 46, 36, 62), (99, 90, 78, 0), det=-2, vel=2), op(2, 74, (82, 48, 36, 60), (99, 86, 72, 0), vel=3, hi=28)], lfo=(34, 20, 5, 0, 4, 2)),
+     {FILTER: (0, 86, 8), CHORUS: (18, 50, 46), REVERB: (HALL, 46, 20)}),
+    (voice("GATE VOX", 5, 3, [op(1, 95, *hold(72, 97, 58), det=-4, am=3), op(1, 66, *hold(66, 96, 58), hi=16), op(1, 93, *hold(72, 97, 58), det=4, am=3),
+                              op(2, 62, *hold(66, 96, 58), hi=20), op(3, 76, *hold(70, 95, 58), det=-2, hi=20, am=3), op(1, 64, *hold(66, 95, 58), hi=22)], lfo=(26, 0, 3, 99, 3, 1)),
+     {CHORUS: (18, 52, 44), DELAY: (38, 30, 16), REVERB: (HALL, 60, 24)}),
+    (voice("HOUSE PNO", 5, 5, [op(1, 86, *hit(34, 26, 84, 60), vel=2), op(1, 78, *hit(44, 30, 74, 60), vel=5, hi=16), op(2, 77, *hit(38, 28, 78, 60), det=2, vel=3),
+                               op(3, 74, *hit(50, 34, 62, 60), vel=5, hi=22), op(1, 81, *hit(36, 26, 82, 60), det=-3, vel=2), op(7, 62, *hit(62, 46, 40, 60), vel=5, hi=28)]),
+     {DIST: (16, 84, 52), PHASER: (12, 40, 22), CHORUS: (14, 36, 26), REVERB: (ROOM, 44, 16)}),
+    (voice("RAVE STAB", 5, 6, [op(1, 91, *_r, vel=2), op(1, 82, *_rm, vel=4, hi=12), op(1.19, 89, *_r, det=2, vel=2), op(1.19, 80, *_rm, vel=4, hi=14),
+                               op(1.5, 88, *_r, det=-2, vel=2), op(1.5, 80, *_rm, vel=4, hi=14)]),
+     {DIST: (22, 74, 46), FILTER: (0, 78, 24), DELAY: (44, 40, 26), REVERB: (HALL, 58, 22)}),
+    (voice("MONO BASS", 5, 6, [*saw(1, 95, 84, 0, _b, _bm), *saw(1, 84, 80, 3, _b, _bm), op(0.5, 84, (97, 40, 30, 66), (99, 94, 88, 0)), OFF], octave=-1),
+     {DIST: (24, 62, 34), FILTER: (0, 66, 34)}),
+    (voice("CLUB BASS", 5, 3, [op(1, 95, *hit(42, 34, 80, 68), vel=2), op(1, 62, *hit(56, 44, 40, 68), vel=4), op(2, 84, *hit(48, 40, 62, 68), vel=2),
+                               op(2, 58, *hit(60, 48, 30, 68), vel=4), op(3, 70, *hit(60, 50, 30, 68), vel=3), OFF], octave=-1),
+     {DIST: (28, 60, 42), FILTER: (0, 74, 12)}),
+]
+for v, fx in CLUB:
+    voices[bytes(v[118:]).decode().strip()] = (v, fx)
+
 # Role chooses which part of the arrangement to replace.
 rows=[
 ('Electric piano','chords','DUSK WURL|REED PIANO|E-PIANO|TAPE KEYS|PHASE EP'),
-('Piano','chords','FELT PIANO|UPRIGHT|OLD ROOM|CLOUD PNO|HONKY TONK'),
+('Piano','chords','FELT PIANO|UPRIGHT|OLD ROOM|CLOUD PNO|HOUSE PNO'),
 ('Organ','chords','SOFT ORGAN|ROTARY|SUN ORGAN|COMBO ORG|ROCK ORGAN'),
 ('Guitar','hook','ELEC GTR|JANGLE|PALM MUTE|CHORUS GTR|FUZZ GTR'),
 ('Electric bass','bass','PICK BASS|BASS|MUTE BASS|OLD BASS|DIRT BASS'),
 ('Synth bass','bass','RUBBER|SYNTH BASS|SUB BASS|ACID BASS|DISCO BASS'),
 ('Analog synth','chords','NIGHT BUS|POLY SAW|PULSE|WIDE POLY|SOFT POLY'),
 ('Dream synth','chords','SLOW FILM|HAZE|SUNSET|VHS|BLOOM'),
-('Strings','chords','STRINGS|SLOW STR|ENSEMBLE|CELLO|PIZZICATO'),
+('Strings','chords','STRINGS|SLOW STR|ENSEMBLE|CELLO|STAB STR'),
 ('Pad','chords','WARM PAD|VELVET|AIR PAD|DARK PAD|SHIMMER'),
 ('Lead','hook','NEON REED|SQUARE|SOFT LEAD|FUZZ HOOK|FIFTH LEAD'),
 ('Pluck','hook','SOFT PLUCK|WOOD PLK|SYN PLUCK|GLASS|BUBBLE'),
 ('Keys','chords','CLAVINET|SOFT KEYS|GLASS KEYS|DUB KEYS|DISCO KEY'),
 ('Choir','chords','CHOIR|AAH|OOH|SOFT CHOIR|GHOST'),
-('Mallets','hook','VIBES|MARIMBA|KALIMBA|MUSIC BOX|BELLS'),
+('Club','hook','OCTA LEAD|GATE VOX|RAVE STAB|MONO BASS|CLUB BASS'),
 ('Horns','hook','SYN BRASS|BRASS|MUTED TPT|FLUTE|SOFT SAX'),
 ('Tape','chords','TAPE STR|TAPE VOX|TAPE FLUTE|TAPE BRASS|TAPE ORGAN'),
-('Lo-fi','chords','CASSETTE|RADIO|WOBBLE|DUST|BROKEN'),
+('Lo-fi','chords','CASSETTE|RADIO|WOBBLE|DUST|VIBES'),
 ('Texture','texture','SWELL|DRONE|WIND|SIGNAL|RISER'),
 ('Percussion','perc','KICK|SNARE|TOM|HI-HAT|COWBELL'),
-('Drum kit','beat','FM KIT|TIGHT KIT|DEEP KIT|METAL KIT|GLASS KIT')]
+('Drum kit','beat','TAPE KIT|BOX KIT|DUST KIT|FELT KIT|AMP KIT')]
+# (1.4 to 1.5.1 had these there)
+WERE = {'HOUSE PNO': 'HONKY TONK', 'STAB STR': 'PIZZICATO', 'OCTA LEAD': 'VIBES', 'GATE VOX': 'MARIMBA', 'RAVE STAB': 'KALIMBA',
+        'MONO BASS': 'MUSIC BOX', 'CLUB BASS': 'BELLS', 'VIBES': 'BROKEN'}
 
 if SONGBOOK:
     if os.environ.get('SONGBOOK_ROWS'):
@@ -902,10 +938,68 @@ def kit_voices(spec):
     return voices
 
 
-kits = [kit_voices(spec) for spec in KITS]
+# The kits since: dry and small, played onto a tape. A snare's wires and the hats are noise (OP 6 feeds back on itself until
+# no tone is left in it and shakes the operators you hear, ALGORITHM 22): a few tones over one another are a small bell
+def kit_of(name, **v):
+    order = ("kick", "snare", "tom", "hat", "bell", "open", "rim"); r = []
+    for k in order:
+        x = list(v[k]); x[118:] = (name if k == "kick" else k.upper()).ljust(10).encode(); r.append(x)
+    return r
+NZ = lambda ratio, level=99: op(ratio, level, (99, 60, 60, 25), (99, 99, 99, 0))
+def drop(rate, top, r2=60):            # the pitch falls from `top` (50: the note) at a rate
+    return ((99, rate, r2, 0), (top, 50, 50, 50))
+def tune(v, semis): v = list(v); v[117] += semis; return v
+# body: OP 1 (and its OP 2); noise: OP 3-5 shaken by OP 6
+def body_noise(body, over, bands, noise, bend=((99,) * 4, (50,) * 4), octave=0):
+    b = [op(r, l, *hit(*e), vel=3) for r, l, e in bands] + [OFF] * (3 - len(bands))
+    return voice("X", 22, 7, [body, over, *b, noise], bend=bend, octave=octave)
+def mute_kick(low, knock, clk, dec, transp, bend):   # knock: the wood above the low note, what a small speaker plays
+    v = body_noise(op(0.5, low, *hit(dec, dec - 4, 60), vel=2), op(0.5, knock, *hit(dec + 8, dec + 2, 40), vel=3),
+                   [(1.5, clk, (72, 68)), (4, clk - 4, (78, 74))], NZ(0.7, 84), bend, octave=-1)
+    return tune(v, transp)
+def drum(low, over, dec, bend, skin=70):
+    return body_noise(op(0.5, low, *hit(dec, dec - 6, 70), vel=2), op(0.79, over, *hit(60, 50), vel=4), [(1.6, skin, (66, 60))], NZ(1.1, 84), bend)
+def shake(bands, level, rate, off, noise, attack=99):
+    return voice("X", 22, 7, [OFF, OFF, *[op(r, level, *hit(rate, rate - 6, 50, off, attack), vel=3) for r in bands], noise])
+def click(r, level, rate, over, bands=(), oct=0, noise=88):
+    return body_noise(op(r, level, *hit(rate, rate - 4, 40), vel=2), op(r * 1.5, over, *hit(rate + 6, rate), vel=4), list(bands), NZ(1.41, noise), octave=oct)
+NEW_KITS = [
+    # a dead 70s studio drum: a towel on the snare, a pillow in the kick, played onto a tape
+    (kit_of("TAPE KIT", kick=mute_kick(95, 78, 80, 58, 0, drop(80, 60)),
+       snare=body_noise(op(1, 82, *hit(60, 56, 40), vel=2), op(1.6, 62, *hit(66, 60), vel=4), [(5, 85, (56, 52, 40)), (9, 85, (57, 53, 40)), (14, 84, (59, 55, 30))], NZ(1.41), drop(82, 53)),
+       tom=drum(88, 70, 54, drop(70, 54)), hat=shake((13, 17, 22), 90, 66, 64, NZ(2.6)), bell=click(3, 86, 64, 60),
+       open=shake((13, 17, 22), 86, 48, 48, NZ(1.4)), rim=click(4, 90, 72, 70, [(9, 80, (76, 70))])),
+     {DIST: (22, 86, 66), FILTER: (0, 88, 6), REVERB: (ROOM, 22, 10)}),
+    # a small rhythm box of the 70s: round kick, thin snare, ticks, a clave
+    (kit_of("BOX KIT", kick=tune(body_noise(op(0.5, 95, *hit(56, 54, 70), vel=2), op(1, 66, *hit(60, 56, 50), vel=2), [], NZ(1, 0), drop(88, 56), octave=-1), 2),
+       snare=body_noise(op(1.5, 78, *hit(64, 60, 40), vel=2), OFF, [(9, 85, (59, 55, 40)), (14, 86, (59, 55, 40)), (20, 86, (59, 55, 40))], NZ(2.6)),
+       tom=body_noise(op(1, 89, *hit(54, 50, 70), vel=2), OFF, [], NZ(1, 0), drop(84, 52)),
+       hat=shake((17, 23, 29), 91, 72, 70, NZ(2.6)), bell=click(8, 88, 66, 0), open=shake((17, 23, 29), 87, 54, 54, NZ(2.0)), rim=click(9, 92, 74, 0)),
+     {DIST: (10, 100, 72), REVERB: (ROOM, 30, 12)}),
+    # a worn sample: heavy, dull, crackling, with the room in it
+    (kit_of("DUST KIT", kick=mute_kick(93, 80, 84, 55, -1, drop(74, 64)),
+       snare=body_noise(op(0.84, 85, *hit(56, 52, 50), vel=2), op(1.3, 70, *hit(60, 54), vel=4), [(4, 87, (54, 50, 50)), (6.5, 87, (54, 50, 50)), (10, 87, (55, 51, 50))], NZ(1.41), drop(76, 54)),
+       tom=drum(87, 72, 50, drop(64, 56), 78), hat=shake((11, 14, 19), 87, 62, 60, NZ(2.6)), bell=click(2.4, 85, 60, 66),
+       open=shake((11, 14, 19), 82, 46, 46, NZ(1.1)), rim=click(3, 88, 68, 74, [(7, 84, (72, 66))])),
+     {DIST: (44, 66, 58), FILTER: (0, 80, 14), REVERB: (ROOM, 40, 16)}),
+    # hands and brushes: a felt thump, a stick on the rim for a snare, a shaker
+    (kit_of("FELT KIT", kick=mute_kick(96, 77, 70, 56, -2, drop(72, 57)),
+       snare=click(2.5, 82, 66, 66, [(6, 86, (62, 56, 30)), (11, 87, (60, 54, 30))], noise=99),
+       tom=drum(88, 64, 50, drop(66, 53), 60), hat=shake((15, 20, 26), 91, 64, 62, NZ(3.7), 78), bell=click(5, 86, 62, 50),
+       open=shake((15, 20, 26), 88, 50, 50, NZ(1.6), 66), rim=click(3.2, 90, 70, 70)),
+     {DIST: (12, 88, 70), FILTER: (0, 92, 4), REVERB: (ROOM, 46, 20)}),
+    # an 808 sent through a guitar amp, with a small analog drum box beside it
+    (kit_of("AMP KIT", kick=mute_kick(97, 82, 78, 46, 1, drop(74, 62)),
+       snare=body_noise(op(1, 80, *hit(58, 54, 40), vel=2), op(1.9, 58, *hit(62, 56), vel=4), [(6, 84, (55, 51, 40)), (10, 85, (55, 51, 40)), (15, 84, (56, 52, 40))], NZ(3.7), drop(84, 53)),
+       tom=drum(90, 74, 50, drop(70, 56), 70), hat=shake((14, 19, 25), 88, 68, 66, NZ(3.7)), bell=click(2.7, 86, 60, 76),
+       open=shake((14, 19, 25), 85, 47, 47, NZ(3.7)), rim=click(5, 88, 70, 76)),
+     {DIST: (52, 74, 56), FILTER: (0, 90, 10), REVERB: (ROOM, 20, 8)}),
+]
+
+old_kits = [kit_voices(spec) for spec in KITS]
+kits = [kit for kit, _ in NEW_KITS] if SONGBOOK else old_kits
 assert len({kit[0][117] for kit in kits}) == VERSIONS, "kit_drum needs distinct kick transposes"
-assert len({kit[0][110] for kit in kits}) == VERSIONS
-INSTRUMENTS.append(("FM KIT", [(v[0], {}) for v in kits]))
+INSTRUMENTS.append(("FM KIT", [(kit[0], NEW_KITS[i][1] if SONGBOOK else {}) for i, kit in enumerate(kits)]))
 
 if __name__ == "__main__":
     assert all(len(v) == VERSIONS for _, v in INSTRUMENTS)
@@ -926,6 +1020,15 @@ if __name__ == "__main__":
         for _, fx in RELEASED_ROWS:
             q = [fx.get(i, USUAL[i]) for i in range(6)]
             tail.append("    {%d, {%s}}," % (sum(1 << i for i in fx), ", ".join("{%d, %d, %d}" % tuple(x) for x in q)))
+        tail += ["};"]
+        was = [(KIT_FIRST + i, kit[0], {}) for i, kit in enumerate(old_kits)]
+        was += [(i, *voices[WERE[name]]) for i, name in enumerate(bytes(v[118:]).decode().strip() for v, _ in every) if name in WERE]
+        # ... and the places 1.4 to 1.5.1 had something else in, as that came (store_retire)
+        out[1:1] = [f"#define WAS_N {len(was)}u"]
+        tail += ["static const struct { uint8_t at, on, p[6][3], vmem[128]; } WAS[WAS_N] = {"]
+        for at, v, fx in was:
+            q = [fx.get(i, USUAL[i]) for i in range(6)]
+            tail.append("    {%d, %d, {%s}, {%s}}," % (at, sum(1 << i for i in fx), ", ".join("{%d, %d, %d}" % tuple(x) for x in q), ",".join(map(str, v))))
         tail += ["};"]
     else:
         tail = []
