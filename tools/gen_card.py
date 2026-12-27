@@ -2,36 +2,39 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """The hub's card (docs/card.png): nine of orrery's pictures side by side, the words taken out.
 
-    ./build_web.sh && node tests/shot.mjs build/shots && python3 tools/gen_card.py [OUT.png]
+    ./build_web.sh && node tests/card_shots.mjs build/card && python3 tools/gen_card.py [OUT.png]
 
-The pictures are the firmware's own screens (240 x 240, drawn by tests/shot.mjs), cut to the picture between the
-four values at the top and the line at the bottom."""
+The pictures are the firmware's own screens (240 x 240, drawn by tests/card_shots.mjs), cut to the picture between
+the four values at the top and the line at the bottom."""
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
-SHOTS = ROOT / "build/shots"
+SHOTS = ROOT / "build/card"
 SIZE, GAP = 1024, 16                   # 3 x 320 + 4 x 16
 CELL = (SIZE - 4 * GAP) // 3
-TOP, BOTTOM = 58, 214                  # the picture's rows (HOME's starts higher, under its thin strip)
-LABEL = [(0, 0, 62, 76)]               # "op 3", "track 2"
-TAG = [(192, 0, 240, 76)]              # "x1", "hold"
-LINE = [(0, 0, 240, 73)]               # GLO's load
-CARD = [                               # shot, boxes to clear, the square cut out: centre x, centre y, side
-    ("home", [], 121, 121, 212), ("seq_bars3", LABEL, 120, 136, 168), ("lfo", [], 122, 132, 216),
-    ("arp_hold", TAG, 120, 132, 206), ("splash_name", [(0, 197, 240, 240)], 120, 122, 168), ("env", LABEL + TAG, 119, 136, 216),
-    ("seq_bars4", LABEL, 120, 132, 160), ("glo", LINE, 120, 141, 160), ("seq_tracks", LABEL, 120, 132, 160),
+PLAYED, NUMBERS = 26, 58               # the values above the picture: a thin strip, or large numbers
+FOOT = 219
+TRACK = [(0, 0, 58, 46)]               # "track 4"
+MODE = [(0, 0, 90, 46)]                # "order 1/16"
+OP = [(0, 0, 62, 76), (192, 0, 240, 76)]   # "op 1", "x1"
+CARD = [                               # screen, its values' height, boxes to clear, the square cut out: centre x, centre y, side
+    ("home", PLAYED, [], 120, 121, 212), ("seq3", PLAYED, TRACK, 120, 118, 200), ("lfo", NUMBERS, [], 120, 132, 222),
+    ("arp", PLAYED, MODE, 120, 121, 216), ("splash", 0, [(0, 197, 240, 240)], 120, 113, 184), ("env", NUMBERS, OP, 119, 140, 222),
+    ("seq4", PLAYED, TRACK, 120, 121, 200), ("glo", NUMBERS, [], 120, 141, 160), ("seq1", PLAYED, TRACK, 120, 121, 200),
 ]
 
 
-def cell(name, clear, cx, cy, side):
-    im = Image.open(SHOTS / f"{name}.png").convert("RGB").resize((240, 240), Image.NEAREST)
+def cell(name, top, clear, cx, cy, side):
+    raw = (SHOTS / f"{name}.raw").read_bytes()
+    im = Image.new("RGB", (240, 240))
+    im.putdata([((v >> 11) * 255 // 31, (v >> 5 & 63) * 255 // 63, (v & 31) * 255 // 31)
+                for v in (raw[k] << 8 | raw[k + 1] for k in range(0, len(raw), 2))])
     d = ImageDraw.Draw(im)
-    for box in clear + ([] if name == "splash_name" else [(0, 0, 240, 24 if name == "home" else TOP), (0, BOTTOM, 240, 240)]):
+    for box in clear + ([(0, 0, 240, top), (0, FOOT, 240, 240)] if top else []):
         d.rectangle(box, fill=0)
-    big = Image.new("RGB", (240 * 8, 240 * 8))
-    big.paste(im.resize(big.size, Image.NEAREST))
+    big = im.resize((240 * 8, 240 * 8), Image.NEAREST)
     x, y, s = (cx - side / 2) * 8, (cy - side / 2) * 8, side * 8
     return big.crop((int(x), int(y), int(x + s), int(y + s))).resize((CELL, CELL), Image.LANCZOS)
 
@@ -46,5 +49,5 @@ for y in range(SIZE):
         m = max(px[x, y])
         if m:
             px[x, y] = tuple(round(v * (255 / m) ** 0.35) for v in px[x, y])
-card.quantize(128, dither=Image.Dither.NONE).save(out, optimize=True)
+card.save(out, optimize=True)
 print(f"gen_card: {out} ({out.stat().st_size // 1024} KB)")

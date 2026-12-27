@@ -182,6 +182,10 @@ What is known and what is not:
   numbering (Felucca's default table) was right there. Twelve notes with delay, reverb and chorus on take about
   70 % of the processor (GLO shows the load while SEL is held); above 85 % the firmware lets fewer notes sound. Not yet tried: a
   unit with the newer flash part (UC25HQ80).
+- m-bootloader (https://github.com/tidelands/m-bootloader) replaces M-VAVE's bootloader in the flash. By its specification and
+  our package they fit; not tried together on an FM-1 yet. Our update loader writes the app area only (0x4000 .. 0x93000), never
+  the bootloader, and its MIDI mode writes the same area. The checksums it tests at every start are right in the 1.5.0 package,
+  and orrery keeps its own data above that area (from 0x97000), so saving does not change them.
 - The safety net is felucca-bsp's: two boots in a row that do not live two seconds end in the chip's update
   mode (UBOOT); OCT- and OCT+ held five seconds go there too; the update entry answers the installer over USB-MIDI.
   From UBOOT, felucca-bsp's `tools/fm1_rescue.py` writes M-VAVE's stock firmware back from a Mac; its current

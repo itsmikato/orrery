@@ -3785,37 +3785,64 @@ static void draw_fx(void)
     }
 }
 
-/* the start-up screen: an orrery. A sun comes up in the middle; four paths draw themselves round it, one after
- * the other, each with a body on an arm in the colour of one of the four knobs. The bodies start in a line and
- * wind out to their places, the inner ones faster, as planets do; the outermost has a moon. The name comes up
- * under them a letter at a time, then the version. t: 0 .. 1000 through it */
+/* the start-up screen: an orrery, drawn as HOME and the looper are. HOME's ring opens in the middle; four tilted orbits
+ * draw themselves round it, one after the other, each in an instrument's colour with a note on it. As its orbit closes
+ * the note is struck: full for a moment, a ring goes out, and the orbit swings like a string and calms down. The notes
+ * start in a line and wind out to their places, the inner ones faster, as planets do; the outermost has a moon. The
+ * name comes up under them a letter at a time, then the version. t: 0 .. 1000 through it */
+static void splash_at(uint32_t i, uint32_t ph, int32_t out, int32_t *x, int32_t *y)   /* a place on orbit i, out (1/16 px) outside it */
+{
+    static const uint8_t A[4] = {30, 46, 62, 80}, B[4] = {23, 34, 45, 57};
+    int32_t u = g_sin(ph) * (A[i] * 16 + out) / 32768, v = -(g_sin(ph + 0x40000000u) * (B[i] * 16 + out) / 32768);
+    int32_t c = g_sin(0x4B000000u), s = g_sin(0x0B000000u);   /* (leaning 15 degrees) */
+    *x = PIC_CX * 16 + (u * c - v * s) / 32768;
+    *y = 84 * 16 + (u * s + v * c) / 32768;
+}
 static void draw_splash(uint32_t t)
 {
     static const char name[] = "orrery", ver[] = "v" ORRERY_VERSION;
-    static const uint8_t RAD[4] = {17, 27, 37, 48}, SIZE[4] = {2, 3, 3, 4};
     static const uint16_t WIND[4] = {2600, 1700, 1100, 650}, END[4] = {135, 690, 400, 870};   /* thousandths of a turn */
-    uint32_t e = 1000u - t, e3 = e * e / 1000u * e / 1000u, i, fade;  /* the bodies: fast, then settling (cubic) */
-    int32_t cx = PIC_CX, cy = 88, x, y, tx;
+    static const uint16_t COL[4] = {RGB(255, 190, 90), RGB(255, 130, 170), RGB(126, 136, 255), RGB(255, 150, 70)};   /* electric piano, strings, pad, guitar */
+    uint32_t e = 1000u - t, e3 = e * e / 1000u * e / 1000u, i, k, fade;  /* the notes: fast, then settling (cubic) */
+    int32_t cx = PIC_CX, x, y, tx, r;
     char one[2] = {0, 0};
-    for (i = 0; i < 4u; i++) {
-        uint32_t from = 40u + i * 70u, drawn = t <= from ? 0u : t - from >= 200u ? 1000u : (t - from) * 1000u / 200u;
-        uint32_t at = 4294967u * ((END[i] + 1000u - WIND[i] * e3 / 1000u % 1000u) % 1000u);
-        if (!drawn)
-            continue;
-        g_arc(cx, cy, RAD[i], 0u, 0xFFFFFFFEu / 1000u * drawn, RGB(44, 44, 50));   /* its path */
-        g_polar(cx, cy, RAD[i], at, &x, &y);
-        g_line(cx, cy, x, y, RGB(60, 60, 66));                         /* its arm */
-        if (i == 3u) {                                                /* the outermost one's moon */
-            int32_t mx, my;
-            g_polar(x, y, 9, 4294967u * (t * 3u % 1000u), &mx, &my);
-            g_disc(mx, my, 1, C_GREY);
+    for (i = 0; i < 4u; i++) {            /* the orbits */
+        uint32_t from = 40u + i * 70u, drawn = t <= from ? 0u : t - from >= 200u ? 64u : (t - from) * 64u / 200u;
+        uint32_t since = t > from + 200u ? t - from - 200u : 0u;
+        int32_t calm = since && since < 400u ? (400 - (int32_t)since) * (400 - (int32_t)since) / 160 : 0, px = 0, py = 0;   /* 1000 .. 0 */
+        for (k = 0; k <= drawn; k++) {
+            uint32_t ph = (k & 63u) << 26;
+            splash_at(i, ph, g_sin(ph * (5u + i)) / 512 * (g_sin(since * 0x02800000u + 0x40000000u) / 128) / 256 * calm / 1000 * 3 / 4, &x, &y);
+            if (k)
+                g_line16(px, py, x, y, look_dim(COL[i], 5 + calm / 125));
+            px = x;
+            py = y;
         }
-        g_disc(x, y, SIZE[i] + 2, C_BLACK);
-        g_disc(x, y, SIZE[i], KNOB_COL[i]);
     }
-    fade = t < 140u ? t * 7u / 140u : 7u;                              /* the sun */
-    g_disc(cx, cy, (int32_t)fade + 2, C_BLACK);
-    g_disc(cx, cy, (int32_t)fade, C_WHITE);
+    for (i = 0; i < 4u; i++) {            /* the notes on them */
+        uint32_t from = 40u + i * 70u, hit = from + 200u, at = 4294967u * ((END[i] + 1000u - WIND[i] * e3 / 1000u % 1000u) % 1000u);
+        int32_t size = i == 3u ? 5 : 4;
+        if (t <= from)
+            continue;
+        splash_at(i, at, 0, &x, &y);
+        x = (x + 8) >> 4;
+        y = (y + 8) >> 4;
+        if (i == 3u) {                    /* the outermost one's moon: HOME's green point */
+            int32_t mx, my;
+            g_polar(x, y, 11, 4294967u * (t * 3u % 1000u), &mx, &my);
+            g_disc(mx, my, 1, C_GREEN);
+        }
+        if (t >= hit && t - hit < 260u)
+            g_circle(x, y, size + 2 + (int32_t)(t - hit) / 18, look_dim(COL[i], 13 - (int32_t)(t - hit) / 21));
+        g_disc(x, y, size + 2, C_BLACK);
+        if (t >= hit && t - hit < 160u)
+            g_disc(x, y, size, COL[i]);
+        else
+            g_circle(x, y, size, COL[i]);
+    }
+    r = t < 140u ? (int32_t)t * 14 / 140 : 14;                            /* HOME's ring, two soft lines */
+    g_circle(cx, 84, r, C_WHITE);
+    g_circle(cx, 84, r - 1, C_WHITE);
     tx = cx - g_text_w(&font_l, name) / 2;
     for (i = 0; name[i]; i++) {                                       /* the name: a letter after the other */
         uint32_t from = 380u + i * 55u;

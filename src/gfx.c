@@ -179,20 +179,6 @@ static void g_circle(int32_t cx, int32_t cy, int32_t r, uint16_t c)
         }
     }
 }
-/* a part of a circle: from phase a to phase b (0: up, clockwise; b > a) */
-static void g_arc(int32_t cx, int32_t cy, int32_t r, uint32_t a, uint32_t b, uint16_t c)
-{
-    int32_t px, py, x, y;
-    uint32_t ph, step = 0xFFFFFFFFu / 96u;
-    g_polar(cx, cy, r, a, &px, &py);
-    for (ph = a; ph < b; ) {
-        ph = b - ph > step ? ph + step : b;
-        g_polar(cx, cy, r, ph, &x, &y);
-        g_line(px, py, x, y, c);
-        px = x;
-        py = y;
-    }
-}
 
 static int32_t clamp15(int32_t a) { return a < 0 ? 0 : a > 15 ? 15 : a; }
 /* a filled circle, its edge soft at the sides */
